@@ -427,7 +427,9 @@ impl Builder {
         self.debug = flags;
         self
     }
-    /// Request ordered parallel lookup when compiled with the `parallel` feature.
+    /// Build large `ls-R` indexes in parallel when compiled with the `parallel` feature.
+    /// Each lookup still visits path elements lazily in order. Independent lookups
+    /// may share a single instance concurrently regardless of this setting.
     pub fn parallel(mut self, enabled: bool) -> Self {
         self.parallel = enabled;
         self

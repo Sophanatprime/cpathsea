@@ -23,8 +23,6 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
 use crate::filename::key;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
 use either::Either;
@@ -520,35 +518,6 @@ impl CPathSea {
     }
 }
 
-#[cfg(feature = "parallel")]
-fn ordered<'a>(
-    mut elements: PathElement<'a>,
-    lookup: impl Fn(&'a str) -> Option<ElementHits<'a>> + Sync + 'a,
-) -> impl Iterator<Item = Hit> + 'a {
-    let mut first = true;
-    std::iter::from_fn(move || loop {
-        if first {
-            first = false;
-            if let Some(matches) = lookup(elements.next()?) {
-                return Some(matches);
-            }
-        }
-        let mut batch = elements.clone();
-        let window: [Option<&str>; 64] = std::array::from_fn(|_| batch.next());
-        window[0]?;
-        let found = window
-            .into_par_iter()
-            .enumerate()
-            .find_map_first(|(index, elt)| Some((index, lookup(elt?)?)));
-        if let Some((index, matches)) = found {
-            elements.nth(index);
-            return Some(matches);
-        }
-        elements = batch;
-    })
-    .flatten()
-}
-
 pub(crate) fn search<'a, Names, Name>(
     cpse: &'a CPathSea,
     path: &'a str,
@@ -603,13 +572,6 @@ where
                 )
             };
             let elements = PathElement::new(path, false);
-            #[cfg(feature = "parallel")]
-            let results = if cpse.parallel_enabled() {
-                Either::Left(ordered(elements, lookup))
-            } else {
-                Either::Right(elements.filter_map(lookup).flatten())
-            };
-            #[cfg(not(feature = "parallel"))]
             let results = elements.filter_map(lookup).flatten();
             Either::Right(results)
         });

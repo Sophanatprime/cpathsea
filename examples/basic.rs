@@ -8,6 +8,7 @@ fn main() {
     let cpse = resolve_tex_environment()
         .expect("unable to find TeX environment")
         .program("kpsewhich")
+        .parallel(true)
         .build()
         .unwrap();
 
@@ -91,6 +92,7 @@ fn main() {
     let cpse = resolve_tex_environment()
         .unwrap()
         .program("kpsewhich")
+        .parallel(true)
         .build()
         .unwrap();
     let _ = cpse.find_file("article.cls", FileFormat::TeX, false);

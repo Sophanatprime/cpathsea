@@ -71,16 +71,20 @@ fn large(criterion: &mut Criterion) {
     let entries = reference.path_db().len();
     assert!(entries > 240_000);
     eprintln!("ls-R-large: {entries} indexed entries");
-    group.bench_function("load_index", |bencher| {
-        bencher.iter_batched(
-            || fixture.instance(false, 1),
-            |instance| {
-                black_box(instance.path_db().len());
-                instance
-            },
-            BatchSize::PerIteration,
-        );
-    });
+    for (label, parallel) in [("load_index", false), ("load_index_parallel", true)] {
+        if parallel && !cfg!(feature = "parallel") {
+            continue;
+        }
+        let check = fixture.instance(parallel, 1);
+        assert!(reference.path_db().iter().eq(check.path_db().iter()));
+        group.bench_function(label, |bencher| {
+            bencher.iter_batched_ref(
+                || fixture.instance(parallel, 1),
+                |instance| black_box(instance.path_db().len()),
+                BatchSize::PerIteration,
+            );
+        });
+    }
     let expected = HYPHEN.map(|name| fixture.0.join(name));
     for (label, parallel, elements) in [
         ("single", false, 1),

@@ -1,5 +1,7 @@
 use cpathsea::{path_search::output, resolve_tex_environment, FileFormat::TeX};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 use std::{hint::black_box, time::Duration};
 
 #[cfg(windows)]
@@ -66,13 +68,18 @@ fn lookup(criterion: &mut Criterion) {
             BatchSize::PerIteration,
         )
     });
-    cold.bench_function("path_db", |bencher| {
-        bencher.iter_batched_ref(
-            || instance(false),
-            |tex| tex.path_db().len(),
-            BatchSize::PerIteration,
-        )
-    });
+    for (case, parallel) in [("path_db", false), ("path_db_parallel", true)] {
+        if parallel && !cfg!(feature = "parallel") {
+            continue;
+        }
+        cold.bench_function(case, |bencher| {
+            bencher.iter_batched_ref(
+                || instance(parallel),
+                |tex| tex.path_db().len(),
+                BatchSize::PerIteration,
+            )
+        });
+    }
     cold.bench_function("find_path", |bencher| {
         bencher.iter_batched_ref(
             || instance(false),
@@ -82,12 +89,19 @@ fn lookup(criterion: &mut Criterion) {
     });
     cold.finish();
 
+    #[cfg(feature = "parallel")]
+    independent_queries(criterion, &reference);
+
     for (mode, parallel) in [("serial", false), ("parallel", true)] {
         if parallel && !cfg!(feature = "parallel") {
             continue;
         }
         let tex = instance(parallel);
         assert_eq!(tex.parallel_enabled(), parallel);
+        assert_eq!(tex.path_db().len(), entries);
+        assert!(tex.path_db().iter().eq(reference.path_db().iter()));
+        assert!(tex.alias_db().iter().eq(reference.alias_db().iter()));
+        assert!(tex.db_dir_list().iter().eq(reference.db_dir_list().iter()));
         let path = tex.init_format(TeX);
         for name in BATCH {
             let expected = reference
@@ -162,6 +176,41 @@ fn lookup(criterion: &mut Criterion) {
         });
         group.finish();
     }
+}
+
+#[cfg(feature = "parallel")]
+fn independent_queries(criterion: &mut Criterion, tex: &cpathsea::CPathSea) {
+    use itertools::Itertools;
+    let names: Vec<_> = BATCH
+        .into_iter()
+        .chain(tex.path_db().iter().filter_map(|(directory, name)| {
+            (directory.contains("/tex/latex/") && name.ends_with(".sty")).then_some(name.as_str())
+        }))
+        .unique()
+        .take(256)
+        .collect();
+    let lookup = |name: &&str| tex.find_path(black_box(name), TeX, false);
+    let mut group = criterion.benchmark_group("lookup/independent");
+    for size in [1, 4, 16, 64, 256] {
+        let Some(batch) = names.get(..size) else {
+            break;
+        };
+        let expected: Vec<_> = batch.iter().map(lookup).collect();
+        assert!(expected.iter().all(Option::is_some));
+        assert!(batch.par_iter().map(lookup).eq(expected));
+        group.throughput(Throughput::Elements(size as u64));
+        group.bench_function(format!("serial/{size}"), |bencher| {
+            bencher.iter(|| consume(batch.iter().map(lookup)))
+        });
+        group.bench_function(format!("parallel/{size}"), |bencher| {
+            bencher.iter(|| {
+                batch.par_iter().for_each(|name| {
+                    black_box(lookup(name));
+                })
+            })
+        });
+    }
+    group.finish();
 }
 
 criterion_group! {

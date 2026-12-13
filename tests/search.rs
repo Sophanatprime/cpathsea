@@ -1066,7 +1066,7 @@ fn configuration_and_public_queries() {
 }
 
 #[test]
-fn order_across_parallel_windows() {
+fn order_across_long_search_paths() {
     use std::fmt::Write;
     let tree = Tree::new("windows");
     let mut path = String::new();

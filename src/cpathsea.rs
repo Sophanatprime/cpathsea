@@ -197,7 +197,7 @@ impl CPathSea {
         }
     }
 
-    /// Whether ordered parallel search is compiled in and enabled for this instance.
+    /// Whether parallel index construction is compiled in and enabled for this instance.
     pub fn parallel_enabled(&self) -> bool {
         self.parallel
     }

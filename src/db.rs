@@ -22,6 +22,7 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>.  */
 
+use compact_str::CompactString;
 use foldhash::HashMap;
 use std::fs;
 use std::sync::Arc;
@@ -54,15 +55,47 @@ pub const DB_NAMES: &[&str] = &[DB_NAME, DB_NAME_LC];
 /// Filename of the optional alias table alongside an index.
 pub const ALIAS_NAME: &str = "aliases";
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 /// Ordered `(directory, filename)` records from `ls-R`, including repeated names.
 /// Reading a record does not check whether the file still exists. Obtain the
 /// active index with [`CPathSea::path_db`].
 pub struct DbPaths {
     entries: Vec<(Arc<String>, String)>,
-    index: HashMap<compact_str::CompactString, usize>,
+    shards: Vec<NameIndex>,
+}
+
+#[derive(Debug, Default)]
+struct NameIndex {
+    index: HashMap<CompactString, usize>,
     duplicates: HashMap<usize, Vec<usize>>,
 }
+
+impl NameIndex {
+    fn insert(&mut self, id: usize, name: CompactString) {
+        let first = *self.index.entry(name).or_insert(id);
+        if first != id {
+            self.duplicates.entry(first).or_default().push(id);
+        }
+    }
+}
+
+impl Default for DbPaths {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            shards: vec![NameIndex::default()],
+        }
+    }
+}
+
+fn shard_for(name: &str, count: usize) -> usize {
+    use std::hash::BuildHasher;
+    if count == 1 {
+        return 0;
+    }
+    foldhash::fast::FixedState::default().hash_one(name) as usize % count
+}
+
 impl DbPaths {
     /// Create an empty index independent of any search context.
     pub fn new() -> Self {
@@ -81,22 +114,20 @@ impl DbPaths {
         self.add(Arc::new(dir.as_ref().to_owned()), filename.as_ref());
     }
     fn add(&mut self, dir: Arc<String>, filename: &str) {
-        let id = self.entries.len();
-        let first = *self
-            .index
-            .entry(key(filename, cfg!(windows)).as_ref().into())
-            .or_insert(id);
-        if first != id {
-            self.duplicates.entry(first).or_default().push(id);
-        }
+        let name = key(filename, cfg!(windows));
+        let shard = shard_for(&name, self.shards.len());
+        self.shards[shard].insert(self.entries.len(), name.as_ref().into());
         self.entries.push((dir, filename.to_owned()));
     }
     fn lookup(&self, name: &str) -> impl Iterator<Item = (&str, &str)> {
-        self.index
-            .get(key(name, cfg!(windows)).as_ref())
+        let name = key(name, cfg!(windows));
+        let shard = &self.shards[shard_for(&name, self.shards.len())];
+        shard
+            .index
+            .get(name.as_ref())
             .into_iter()
-            .flat_map(|first| {
-                std::iter::once(first).chain(self.duplicates.get(first).into_iter().flatten())
+            .flat_map(move |first| {
+                std::iter::once(first).chain(shard.duplicates.get(first).into_iter().flatten())
             })
             .map(|&id| {
                 let (dir, file) = &self.entries[id];
@@ -313,34 +344,15 @@ fn ignore_dir_p(dirname: &str) -> bool {
     false
 }
 
-/// Build a `ls-R` database, return `true` if is succeed and non-empty.
-fn path_db_build(cpse: &CPathSea, table: &mut Db, db_filename: impl AsRef<Path>) -> bool {
+fn parse_records(
+    text: &str,
+    top_dir: &str,
+    mut emit: impl FnMut(Arc<String>, &str),
+) -> (usize, usize) {
     let mut dir_count = 0usize;
-    let mut file_count = 0usize;
     let mut ignore_dir_count = 0usize;
-
-    // db_filename="path/ls-R", top_dir="path/"
-    let db_filename = db_filename.as_ref();
-    let parent = db_filename
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let Ok(mut top_dir) = crate::config::path_string(parent) else {
-        return false;
-    };
-    if !top_dir.ends_with('/') {
-        top_dir.push('/');
-    }
-    let Ok(text) = fs::read_to_string(db_filename)
-        .inspect_err(|err| log::warn!("{}: {err}", db_filename.display()))
-    else {
-        return false;
-    };
     let mut curr_dir = None;
-    let estimate = text.len() / 22;
-    table.path_db.entries.reserve(estimate);
-    table.path_db.index.reserve(estimate);
-    for line in text.trim_start_matches('\u{feff}').lines() {
+    for line in text.lines() {
         if line.ends_with(':') && is_absolute_p(line, true) {
             let dir = &line[..line.len() - 1];
             if ignore_dir_p(dir) {
@@ -360,12 +372,154 @@ fn path_db_build(cpse: &CPathSea, table: &mut Db, db_filename: impl AsRef<Path>)
             dir_count += 1;
         } else if !matches!(line, "" | "." | "..") {
             if let Some(dir) = &curr_dir {
-                table.path_db.add(Arc::clone(dir), line);
-                file_count += 1;
+                emit(Arc::clone(dir), line);
             }
         }
     }
 
+    (dir_count, ignore_dir_count)
+}
+
+#[cfg(feature = "parallel")]
+const BLOCK: usize = 128 * 1024;
+
+#[cfg(feature = "parallel")]
+fn directory_blocks(mut text: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    while text.len() > BLOCK {
+        let Some(next) = text.as_bytes()[BLOCK..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+        else {
+            break;
+        };
+        let mut offset = BLOCK + next + 1;
+        for line in text[offset..].split_inclusive('\n') {
+            let header = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            if header.ends_with(':') && is_absolute_p(header, true) {
+                break;
+            }
+            offset += line.len();
+        }
+        if offset == text.len() {
+            break;
+        }
+        blocks.push(&text[..offset]);
+        text = &text[offset..];
+    }
+    blocks.push(text);
+    blocks
+}
+
+impl DbPaths {
+    fn load(&mut self, text: &str, top_dir: &str, _parallel: bool) -> (usize, usize) {
+        let estimate = text.len() / 22;
+        self.entries.reserve(estimate);
+        #[cfg(feature = "parallel")]
+        if _parallel && text.len() > BLOCK {
+            let blocks = directory_blocks(text);
+            if blocks.len() > 1 && rayon::current_num_threads() > 1 {
+                return self.load_parallel(blocks, top_dir);
+            }
+        }
+        let per_shard = estimate / self.shards.len();
+        for shard in &mut self.shards {
+            shard.index.reserve(per_shard);
+        }
+        parse_records(text, top_dir, |dir, name| self.add(dir, name))
+    }
+
+    #[cfg(feature = "parallel")]
+    fn load_parallel(&mut self, blocks: Vec<&str>, top_dir: &str) -> (usize, usize) {
+        const SHARDS: usize = 16;
+        if self.shards.len() == 1 {
+            let old = self.shards.pop().unwrap();
+            self.shards.resize_with(SHARDS, NameIndex::default);
+            for (name, first) in old.index {
+                self.shards[shard_for(&name, SHARDS)]
+                    .index
+                    .insert(name, first);
+            }
+            for (first, rest) in old.duplicates {
+                let name = key(&self.entries[first].1, cfg!(windows));
+                self.shards[shard_for(&name, SHARDS)]
+                    .duplicates
+                    .insert(first, rest);
+            }
+        }
+        let chunks: Vec<_> = blocks
+            .into_par_iter()
+            .map(|block| {
+                let estimate = block
+                    .as_bytes()
+                    .iter()
+                    .filter(|&&byte| byte == b'\n')
+                    .count()
+                    + 1;
+                let mut rows = Vec::with_capacity(estimate);
+                let mut buckets: [Vec<_>; SHARDS] =
+                    std::array::from_fn(|_| Vec::with_capacity(estimate / SHARDS));
+                let stats = parse_records(block, top_dir, |dir, filename| {
+                    let name = key(filename, cfg!(windows));
+                    buckets[shard_for(&name, SHARDS)].push(rows.len());
+                    rows.push((dir, filename.to_owned()));
+                });
+                (rows, buckets, stats)
+            })
+            .collect();
+        let mut counts = (0, 0);
+        let mut parts = Vec::with_capacity(chunks.len());
+        for (mut rows, buckets, (dirs, ignored)) in chunks {
+            counts.0 += dirs;
+            counts.1 += ignored;
+            parts.push((self.entries.len(), buckets));
+            self.entries.append(&mut rows);
+        }
+        self.shards
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(index, shard)| {
+                let size: usize = parts.iter().map(|(_, buckets)| buckets[index].len()).sum();
+                shard.index.reserve(size);
+                for (base, buckets) in &parts {
+                    for offset in &buckets[index] {
+                        let id = base + offset;
+                        let name = key(&self.entries[id].1, cfg!(windows));
+                        shard.insert(id, name.as_ref().into());
+                    }
+                }
+            });
+        counts
+    }
+}
+
+fn path_db_build(cpse: &CPathSea, table: &mut Db, db_filename: impl AsRef<Path>) -> bool {
+    let db_filename = db_filename.as_ref();
+    let parent = db_filename
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(mut top_dir) = crate::config::path_string(parent) else {
+        return false;
+    };
+    if !top_dir.ends_with('/') {
+        top_dir.push('/');
+    }
+    let Ok(text) = fs::read_to_string(db_filename)
+        .inspect_err(|err| log::warn!("{}: {err}", db_filename.display()))
+    else {
+        return false;
+    };
+    let before = table.path_db.len();
+    let (dir_count, ignore_dir_count) = table.path_db.load(
+        text.trim_start_matches('\u{feff}'),
+        &top_dir,
+        cpse.parallel_enabled(),
+    );
+    let file_count = table.path_db.len() - before;
     let ok = if file_count == 0 {
         log::warn!(
             target: "cpathsea::db build",
@@ -564,6 +718,124 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "parallel")]
+    fn assert_same_paths(serial: &DbPaths, parallel: &DbPaths) {
+        assert_eq!(serial.len(), parallel.len());
+        for (id, (expected, actual)) in serial.iter().zip(parallel.iter()).enumerate() {
+            assert_eq!(actual, expected, "record {id}");
+        }
+        let [reference] = serial.shards.as_slice() else {
+            panic!("expected serial index")
+        };
+        assert_eq!(
+            parallel
+                .shards
+                .iter()
+                .map(|shard| shard.index.len())
+                .sum::<usize>(),
+            reference.index.len()
+        );
+        assert_eq!(
+            parallel
+                .shards
+                .iter()
+                .map(|shard| shard.duplicates.len())
+                .sum::<usize>(),
+            reference.duplicates.len()
+        );
+        for (name, first) in &reference.index {
+            let shard = &parallel.shards[shard_for(name, parallel.shards.len())];
+            assert_eq!(
+                shard.index.get(name),
+                Some(first),
+                "first occurrence of {name}"
+            );
+            assert_eq!(
+                shard.duplicates.get(first),
+                reference.duplicates.get(first),
+                "duplicates of {name}"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn full_index_matches_serial_database() {
+        let large = Path::new("tests/ls-R-large");
+        if !large.try_exists().unwrap() {
+            return;
+        }
+        let load = |parallel| {
+            let tex = CPathSea::builder()
+                .standalone()
+                .parallel(parallel)
+                .build()
+                .unwrap();
+            let mut db = Db::new();
+            assert!(db.add_path_db(&tex, "tests/fixtures/ls-R"));
+            assert!(db.add_path_db(&tex, large));
+            assert!(db.add_alias_db(&tex, "tests/fixtures/aliases"));
+            db
+        };
+        let serial = load(false);
+        assert!(serial.db().len() > 240_000);
+        for threads in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let parallel = pool.install(|| load(true));
+            assert_eq!(parallel.db().shards.len() > 1, threads > 1);
+            assert_same_paths(serial.db(), parallel.db());
+            assert_eq!(serial.alias_db().0, parallel.alias_db().0);
+            assert_eq!(serial.db_dir_list().0, parallel.db_dir_list().0);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn parallel_blocks_preserve_records_and_duplicate_order() {
+        let mut large = String::from("./first:\r\nMixed.TEX\r\n");
+        for name in ["./.hidden", "./目录", "./last"] {
+            large.push_str(&"名字.tex\r\n".repeat(BLOCK / 8));
+            large.push_str(&format!("{name}:\r\nMixed.TEX\r\n"));
+        }
+        large.push_str("no-final-newline.tex");
+        let small = "./small:\nMixed.TEX\nMixed.TEX\n";
+        let mut serial = DbPaths::new();
+        let mut parallel = DbPaths::new();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for (text, root) in [
+            (small, "before/"),
+            (large.as_str(), "one/"),
+            (large.as_str(), "two/"),
+            (small, "after/"),
+        ] {
+            let expected = serial.load(text, root, false);
+            let actual = pool.install(|| parallel.load(text, root, true));
+            assert_eq!(actual, expected);
+            assert_same_paths(&serial, &parallel);
+            for name in [
+                "Mixed.TEX",
+                "mixed.tex",
+                "名字.tex",
+                "no-final-newline.tex",
+                "absent",
+            ] {
+                assert!(
+                    serial.lookup(name).eq(parallel.lookup(name)),
+                    "{root}: {name}"
+                );
+            }
+        }
+        assert!(parallel.shards.len() > 1);
+        assert_eq!(parallel.lookup("Mixed.TEX").count(), 10);
+        assert!(parallel.iter().all(|(dir, _)| !dir.contains(".hidden")));
+    }
 
     #[test]
     fn test_build_db() {

@@ -25,7 +25,7 @@ fn main() -> std::io::Result<()> {
 - 用 `tex_live(root)` 指定安装根目录，或按优先级多次调用 `config_file(path)`。未指定时根据环境变量和 `PATH` 中的安装布局发现配置，不执行外部程序。`standalone()` 关闭自动发现与环境覆盖，`variable(name, value)` 设置实例变量。`search_root` 提供无格式配置时的递归搜索根目录。
 - `build()` 报告配置读取错误。`texmf.cnf`、`ls-R`、`aliases` 和 `texfonts.map` 使用 UTF-8；损坏的索引文件整体跳过，不影响被查找文件本身的二进制内容。
 - `find_paths(name, format, must_exist, all)` 返回 `PathBuf` 迭代器。`must_exist` 允许数据库未命中时再查磁盘，但不覆盖 `!!`。`all` 为 `false` 时仅取首项。`find_file` 和 `find_file_generic` 提供字符串形式。可用 `Arc` 共享实例；目录、数据库或映射变化后用 `reset_search(&mut self)` 清空搜索缓存。修改配置文件后重新构造实例。
-- 默认编入 `parallel`，并行需显式调用 `parallel(true)`，关闭编译特性后始终串行。库不做 Unicode 规范化，不主动将全角 `Ａ` 和半角 `A` 视为同名。大小写查找规则不变。
+- 默认编入 `parallel`，需显式调用 `parallel(true)` 才并行构建大型 `ls-R` 索引。按目录边界拆块并按文件名分片，仍保留文件中的原始顺序。小索引、单线程池或关闭编译特性时串行建库。无论是否启用并行，同一实例均可安全地并发查询。库不做 Unicode 规范化，不主动将全角 `Ａ` 和半角 `A` 视为同名。大小写查找规则不变。
 
 ## 独立部署与配置选择
 
@@ -89,7 +89,7 @@ cpsewhich --show-path=tex
 
 ## 查找与公开接口
 
-`find_path`、`path_search` 返回 `Option<PathBuf>`。`find_paths`、`all_path_search`、`path_search_list` 按需返回路径；首次 `next()` 才开始查找。串行命中后不再访问后续目录，开启并行时首个元素先串行尝试，其后最多按 64 个元素的窗口并发探测，依路径次序选择。索引首次使用时仍需构建，全部结果的去重也需要记住已返回的键。`path_search_list` 按 C 的规则优先检查绝对和显式相对候选，因此传入的候选迭代器须可克隆并可重复遍历。
+`find_path`、`path_search` 返回 `Option<PathBuf>`。`find_paths`、`all_path_search`、`path_search_list` 按需返回路径；首次 `next()` 才开始查找。单次查询始终按路径顺序执行，只取首项时命中后不再访问后续目录。索引首次使用时仍需构建，全部结果的去重也需要记住已返回的键。`path_search_list` 按 C 的规则优先检查绝对和显式相对候选，因此传入的候选迭代器须可克隆并可重复遍历。
 
 参见 [C 与 Rust 的公开接口对照](API.md)。
 
@@ -135,6 +135,8 @@ cargo bench --bench lookup -- --noplot --baseline before-opt
 
 `find_path/distinct` 每轮新建实例并预载 `ls-R`，计时区间内依次查询 16 个不同文件，每个文件只查一次，包含首次格式初始化和目录展开。耗时为整批时间，吞吐量按文件数计算。可用 `cargo bench --bench lookup -- distinct --noplot` 单独运行。
 
+`lookup/serial`、`lookup/parallel` 区分串行建库和并行建库，单次请求内部均按顺序查找。`cargo bench --bench lookup -- independent --noplot` 则在同一预热实例上对比调用方串行和用 Rayon 并行查找 1、4、16、64、256 个不同文件，按输入顺序核对结果，不包含索引加载。两种并行互不依赖。
+
 `cold` 分开测构建实例、已构建实例首次加载索引、已构建实例首次查找 `plain.tex`（包含按需加载索引），不清空操作系统缓存。其他单项微基准使用已预热的实例重复测首项、补后缀、未命中、`must_exist` 重试、全部结果和显式路径查找。全量查询逐项消费，不收集成数组。未编入 `parallel` 时只测串行。运行前需确保安装中包含样本文件及至少两个 `color.sty` 命中。
 
 磁盘查找会复用同一实例中已完整遍历的 `//` 目录列表（包括空列表），提前停止不会留下不完整的列表。增删子目录后调用 `reset_search()` 刷新。文件命中、未命中及 Windows 长文件名还原结果均不缓存。
@@ -143,7 +145,7 @@ Windows 下，格式查找对至少四层的盘符绝对路径使用 `GetFinalPa
 
 大型索引不随仓库分发。要运行大索引基准，可将完整 TeX Live 2026 安装的 `texmf-dist/ls-R` 复制到 `tests/ls-R-large`；缺少该文件时会跳过此基准。
 
-`cargo bench --bench large -- --noplot` 使用 `tests/ls-R-large` 的完整副本，分别测量读取并建索引、单路径查询和 128 个路径元素的串行/并行查询。临时目录仅创建 4 个命中文件，不复制完整 TeX 树。路径使用 `!!`，长路径的前 127 项不匹配，最后一项命中。热查询测首个命中、未命中和全部 3 个命中，计时前校验路径及顺序。建索引时间不包含样本复制与索引析构，不清空系统文件缓存。
+`cargo bench --bench large -- --noplot` 使用 `tests/ls-R-large` 的完整副本，分别测量串行和并行建索引、单路径查询和 128 个路径元素的查询。临时目录仅创建 4 个命中文件，不复制完整 TeX 树。路径使用 `!!`，长路径的前 127 项不匹配，最后一项命中。热查询测首个命中、未命中和全部 3 个命中，计时前校验全部索引记录、路径及顺序。建索引时间不包含样本复制与索引析构，不清空系统文件缓存。
 
 ```text
 cargo test --lib --test search

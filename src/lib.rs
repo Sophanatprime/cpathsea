@@ -49,7 +49,7 @@ along with this library; if not, see <http://www.gnu.org/licenses/>. */
 //! # Ok::<(), std::io::Error>(())
 //! ```
 //!
-//! `parallel` enables optional ordered parallel lookup (opt in per instance via
+//! `parallel` enables optional parallel index construction (opt in per instance via
 //! [`Builder::parallel`]) and is compiled by default. Unicode filenames are
 //! passed to the filesystem without Unicode normalization.
 
