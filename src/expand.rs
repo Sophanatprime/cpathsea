@@ -33,7 +33,81 @@ use crate::variable::var_expand;
 use crate::CPathSea;
 use crate::{home_dir, is_brace_sep, is_dir_sep, is_env_sep};
 
-/// Do [`var_expand`] and `tilde_expand` (in that order).
+impl CPathSea {
+    /// Expand variables, then a leading `~`, in **one name**. Does not split
+    /// path lists, expand braces or walk directories. May borrow unchanged input.
+    ///
+    /// ```
+    /// let tex = cpathsea::CPathSea::builder().standalone().variable("HOME", "home").build()?;
+    /// assert_eq!(tex.var_expand("~/{a,b}"), "~/{a,b}");
+    /// assert_eq!(tex.expand("~/{a,b}"), "home/{a,b}");
+    /// assert_eq!(tex.brace_expand("~/{a,b}"), "home/a;home/b");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn expand<'s>(&self, name: &'s str) -> Cow<'s, str> {
+        expand(self, name)
+    }
+
+    /// Expand **only** a leading `~` (also after `!!`) in one name.
+    /// Uses the instance's `HOME`, then the current user's home, then `.`.
+    /// `~user` warns and uses the current home; it does not look up other users.
+    pub fn tilde_expand<'s>(&self, name: impl Into<Cow<'s, str>>) -> Cow<'s, str> {
+        tilde_expand(self, name)
+    }
+
+    /// Insert `fallback` at **one** empty search-list position: leading, then
+    /// trailing, then the first doubled separator. Empty input or a single
+    /// separator becomes `fallback`. Does not expand variables or touch disk.
+    ///
+    /// ```
+    /// let tex = cpathsea::CPathSea::builder().standalone().build()?;
+    /// assert_eq!(tex.default_expand("a;;b", "x;y"), "a;x;y;b");
+    /// assert_eq!(tex.default_expand(";a;", "x"), "x;a;");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn default_expand<'s>(
+        &self,
+        path: impl Into<Cow<'s, str>>,
+        fallback: &str,
+    ) -> Cow<'s, str> {
+        default_expand(self, path, fallback)
+    }
+
+    /// Prepare a search list without testing whether directories exist.
+    ///
+    /// Substitutes variables, expands nested alternatives and per-element tildes,
+    /// then applies `KPSE_DOT`. Returns a `;`-separated list retaining `!!` and
+    /// `//` for [`Self::path_search`]. Use [`Self::default_expand`] separately
+    /// to supply a fallback, or [`Self::path_expand`] to enumerate directories.
+    ///
+    /// ```
+    /// let tex = cpathsea::CPathSea::builder().standalone().build()?;
+    /// assert_eq!(tex.brace_expand("!!{a,b}{1,2}//"), "!!a1//;!!b1//;!!a2//;!!b2//");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn brace_expand(&self, path: &str) -> String {
+        brace_expand(self, path)
+    }
+
+    /// Enumerate existing directories as a `;`-separated UTF-8 string.
+    ///
+    /// Runs [`Self::brace_expand`], strips `!!` and traverses `//` on disk.
+    /// Missing directories are omitted; no matches yield an empty string.
+    /// **Do not** use this to prepare a database-only search: it loses `!!`.
+    /// To stop early for one expanded element use [`Self::element_dirs`].
+    ///
+    /// ```
+    /// let tex = cpathsea::CPathSea::builder().standalone().build()?;
+    /// assert_eq!(tex.brace_expand("!!./"), "!!./");
+    /// assert_eq!(tex.path_expand("!!./"), ".");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn path_expand(&self, path: impl Into<String>) -> String {
+        path_expand(self, path)
+    }
+}
+
+/// Expand variables and a leading `~` in one name. See [`CPathSea::expand`].
 pub fn expand<'s>(cpse: &CPathSea, s: &'s str) -> Cow<'s, str> {
     if s.contains('$') {
         tilde_expand(cpse, var_expand(cpse, s))
@@ -92,6 +166,7 @@ fn brace_expand_1(_cpse: &CPathSea, path: &str) -> Vec<String> {
     parse(path, &mut 0, 0).unwrap_or_else(|| vec![path.to_owned()])
 }
 
+/// Expand a search list **without** enumerating directories. See [`CPathSea::brace_expand`].
 pub fn brace_expand(cpse: &CPathSea, path: &str) -> String {
     fn append(cpse: &CPathSea, path: &str, output: &mut String, depth: usize) {
         for elt in PathElement::new(path, true) {
@@ -112,6 +187,7 @@ pub fn brace_expand(cpse: &CPathSea, path: &str) -> String {
     dot_expand(cpse, paths)
 }
 
+/// Expand a leading `~` without variable substitution. See [`CPathSea::tilde_expand`].
 pub fn tilde_expand<'s>(cpse: &CPathSea, name: impl Into<Cow<'s, str>>) -> Cow<'s, str> {
     let name = name.into();
     let name_bytes = name.as_bytes();
@@ -160,7 +236,7 @@ pub fn tilde_expand<'s>(cpse: &CPathSea, name: impl Into<Cow<'s, str>>) -> Cow<'
     }
 }
 
-/// Check for leading `;` (and `:` in unix), then trailing, then doubled.
+/// Insert a fallback at one empty path element. See [`CPathSea::default_expand`].
 pub fn default_expand<'s>(
     cpse: &CPathSea,
     path: impl Into<Cow<'s, str>>,
@@ -192,8 +268,9 @@ pub fn default_expand<'s>(
     }
 }
 
-/// If `$KPSE_DOT` is defined in the environment, prepend it to any
-/// relative path components.
+/// Apply just the `KPSE_DOT` step of [`brace_expand`]. If set, replace a
+/// leading `.` component or prefix other relative entries; skip empty entries
+/// and leave absolute and `!!` entries alone. Does not resolve `//`.
 pub fn dot_expand(cpse: &CPathSea, s: String) -> String {
     let Some(kpse_dot) = cpse.env("KPSE_DOT") else {
         return s;
@@ -223,9 +300,8 @@ pub fn dot_expand(cpse: &CPathSea, s: String) -> String {
     ret
 }
 
-/// Expand all special constructs in a path, and include only the actually
-/// existing directories in the result. The final expansion is a path of all
-/// the existing directories that match the pattern.
+/// Walk the filesystem after brace expansion, discarding `!!` and resolving `//`.
+/// See [`CPathSea::path_expand`]; use [`brace_expand`] to retain search semantics.
 pub fn path_expand(cpse: &CPathSea, path: impl Into<String>) -> String {
     let path = path.into();
     #[cfg(windows)]

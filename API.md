@@ -1,4 +1,44 @@
-# kpathsea 与 cpathsea 接口对照
+# cpathsea 公开接口速查
+
+运行 `cargo doc -p cpathsea --no-deps --open` 查看完整 Rustdoc。下面的 `tex` 是一个 `CPathSea` 实例。优先使用实例方法；同名自由函数仍可用，但 `tex.cnf_get(key)` 返回借用的 `Option<&str>`，`cnf_get(&tex, key)` 返回拥有所有权的 `Option<String>`。
+
+## 查配置、取变量，还是生成搜索路径？
+
+假设程序名为 `latex`，配置有 `TEXINPUTS = base` 和 `TEXINPUTS.latex = $ROOT/{a,b}//`，实例覆盖 `ROOT=tree`、`TEXINPUTS=before;;after`：
+
+| 调用 | 结果 | 用途 |
+| --- | --- | --- |
+| `tex.cnf_hash().get("TEXINPUTS")` | `base` | 按字面键读合并配置，不尝试程序后缀 |
+| `tex.cnf_get("TEXINPUTS")` | `$ROOT/{a,b}//` | 优先读程序专属配置，忽略环境覆盖，不展开 |
+| `tex.var_value("TEXINPUTS")` | `before;;after` | 按裸键取有效值，展开变量和开头的 `~`，不填默认路径 |
+| `tex.var_expand("$ROOT/{a,b}//")` | `tree/{a,b}//` | 替换任意文本里的变量引用，不展开花括号 |
+| `tex.init_format_return_varlist(FileFormat::TeX)` | `TEXINPUTS` | 只取候选变量名，不取值 |
+| `tex.init_format(FileFormat::TeX)` | `before;tree/a//;tree/b//;after` | 合并默认路径、配置与覆盖，再展开搜索列表 |
+| `tex.format_paths(FileFormat::TeX)` | 依次借用上面的四个元素 | 不分配路径数组，也不枚举磁盘目录 |
+
+`var_value("KEY")` 依次检查实例变量中的 `KEY.latex`、`KEY_latex`、`KEY`，再查配置。`var_expand("$KEY")` 从 `KEY_latex` 开始，不尝试点号形式的实例变量。未定义时，裸键查询返回 `None`，文本中的 `$KEY` 原样保留，`${KEY}` 替换为空串。
+
+## 选择展开阶段
+
+| 方法 | 作用 |
+| --- | --- |
+| `default_expand(path, fallback)` | 只填一个空位，优先级为开头、结尾、首个双分隔符；不是全量展开 |
+| `tilde_expand(name)` | 只处理开头或 `!!` 后的 `~`；不查其他用户的主目录 |
+| `expand(name)` | 对单个名字先替换变量，再处理开头的 `~` |
+| `brace_expand(path)` | 展开变量、嵌套花括号和各项的 `~`，最后应用 `KPSE_DOT`；保留 `!!`、`//` 和不存在的目录 |
+| `element_dirs(element)` | 惰性枚举一个已展开元素对应的真实目录；不要传列表或 `!!` 前缀 |
+| `path_expand(path)` | 在花括号展开后去掉 `!!`、遍历 `//`，只返回现存目录；适合展示，不适合作为数据库限定搜索的输入 |
+
+**按格式查找**用 `find_path` / `find_paths`，自动选择搜索列表和后缀。**自定义列表**用 `path_search` / `all_path_search`，传入 `brace_expand` 的结果，不自动追加后缀。需要多个候选名时用 `path_search_list`。优先用原生路径；`find_file` / `find_file_generic` 是 UTF-8 输出版本。
+
+## 配置来源与文件名检查
+
+- `tex_live(root)` 选安装根目录；`first_cnf_file(file)` 必读首文件，再跟随一次 `TEXMFCNF`；`config_file(file)` 只读显式列表。`standalone()` 不继承环境覆盖，也不妨碍以上显式配置。
+- `search_root(dir)` 提供数据库和递归搜索的后备根，不等价于选择 TeX Live 安装。`init_format(FileFormat::Db)` 是候选路径；`db_dir_list()` 是实际加载了非空索引的根目录。
+- `set_variable` 设置一个实例键；`apply_cnf_line` 解析一条配置赋值，同时设置普通键和程序限定键。两者都不改原始配置或进程环境。
+- 导入 `use cpathsea::FileSecurity;` 后，调用 `tex.in_name_ok(name)` 或 `tex.out_name_ok(name)` 检查文件名。`open_file()` 不会自动执行这些检查。
+
+## kpathsea 与 cpathsea 接口对照
 
 依据本地 `kpathsea/*.h` 和 TeX Live 2026 Windows DLL 的 `kpathsea_*` 导出。下表省略 C 前缀；说明功能入口，不表示 C ABI 或每个边界条件均已验证。未标模块的实例方法位于 `CPathSea`。
 

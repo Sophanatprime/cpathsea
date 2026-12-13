@@ -26,15 +26,7 @@ use crate::types::*;
 use crate::CPathSea;
 use itertools::Itertools;
 
-pub fn out_name_ok(cpse: &CPathSea, fname: &str) -> bool {
-    crate::security::FileSecurity::out_name_ok(cpse, fname)
-}
-pub fn in_name_ok(cpse: &CPathSea, fname: &str) -> bool {
-    crate::security::FileSecurity::in_name_ok(cpse, fname)
-}
-
 use crate::{
-    cnf::cnf_get,
     expand::{brace_expand, default_expand, expand},
     path_search::search,
     variable::{environment, var_value},
@@ -133,6 +125,32 @@ pub(crate) fn spec(format: FileFormat) -> Spec {
     }
 }
 
+impl CPathSea {
+    /// Borrow the cached search list for a format, initializing it on first use.
+    ///
+    /// Combines defaults, configuration and overrides, then expands braces.
+    /// Unlike [`Self::path_expand`], this does not enumerate directories. `//`
+    /// remains intact; `!!` is removed for [`FileFormat::Db`]. [`FileFormat::Cnf`]
+    /// gives the configuration search list, not the files actually read (see
+    /// [`Self::config_files`]). Use [`Self::format_paths`] to iterate the list.
+    pub fn init_format(&self, format: FileFormat) -> &str {
+        init_format(self, format)
+    }
+
+    /// Iterate nonempty elements of [`Self::init_format`] in search order.
+    /// Borrows the cached list without collecting or testing directories.
+    pub fn format_paths(&self, format: FileFormat) -> crate::PathElement<'_> {
+        format_paths(self, format)
+    }
+
+    /// Return the space-separated variable **names** for a format, not their
+    /// values or directories. This does not initialize the format path.
+    pub fn init_format_return_varlist(&self, format: FileFormat) -> String {
+        init_format_return_varlist(self, format)
+    }
+}
+
+/// Return variable names in lookup order. See [`CPathSea::init_format_return_varlist`].
 pub fn init_format_return_varlist(cpse: &CPathSea, format: FileFormat) -> String {
     let mut variables = spec(format).variables.to_owned();
     if variables.is_empty() {
@@ -141,6 +159,7 @@ pub fn init_format_return_varlist(cpse: &CPathSea, format: FileFormat) -> String
     variables
 }
 
+/// Borrow a format's search list, not its variable names. See [`CPathSea::init_format`].
 pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
     cpse.paths[format as usize].get_or_init(|| {
         if format == FileFormat::Cnf {
@@ -148,7 +167,7 @@ pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
         }
         let variables = init_format_return_varlist(cpse, format);
         let vars = variables.split_ascii_whitespace();
-        let config = vars.clone().find_map(|key| cnf_get(cpse, key));
+        let config = vars.clone().find_map(|key| cpse.cnf_get(key));
         let env = vars.clone().find_map(|key| environment(cpse, key, true));
         let sep = ENV_SEP.to_string();
         let mut path = if format == FileFormat::Db {
@@ -176,10 +195,7 @@ pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
             FileFormat::TeXPsHeader => cpse.env(&format!("{prefix}HEADERS")),
             _ => None,
         };
-        for value in [config.as_deref(), env.as_deref(), program_path]
-            .into_iter()
-            .flatten()
-        {
+        for value in [config, env.as_deref(), program_path].into_iter().flatten() {
             path = default_expand(cpse, value, &path).into_owned();
         }
         #[cfg(windows)]
@@ -198,12 +214,9 @@ pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
     })
 }
 
+/// Iterate borrowed search elements for a format. See [`CPathSea::format_paths`].
 pub fn format_paths(cpse: &CPathSea, format: FileFormat) -> crate::path_search::PathElement<'_> {
     crate::path_search::PathElement::new(init_format(cpse, format), false)
-}
-
-pub fn init_format_return_vec(cpse: &CPathSea, format: FileFormat) -> Vec<String> {
-    format_paths(cpse, format).map(str::to_owned).collect()
 }
 
 pub(crate) fn flag(cpse: &CPathSea, key: &str) -> bool {

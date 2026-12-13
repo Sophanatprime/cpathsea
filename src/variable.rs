@@ -42,6 +42,38 @@ pub(crate) fn environment(cpse: &CPathSea, var: &str, dotted: bool) -> Option<St
     result
 }
 
+impl CPathSea {
+    /// Resolve a bare variable name (no `$`) and expand the selected value.
+    ///
+    /// Nonempty instance/environment values are tried in order: `NAME.program`,
+    /// `NAME_program`, `NAME`, then [`Self::cnf_get`]. Returns `None` if absent.
+    /// [`Self::expand`] resolves references and a leading `~`, but not braces,
+    /// empty path elements or recursive directories. Use [`Self::init_format`]
+    /// for the actual search list of a format.
+    pub fn var_value(&self, var: &str) -> Option<String> {
+        var_value(self, var)
+    }
+
+    /// Substitute `$NAME` and `${NAME}` recursively in text, not a bare key.
+    ///
+    /// References try `NAME_program`, then `NAME`, then [`Self::cnf_get`]. Unlike
+    /// [`Self::var_value`], they do not try a dotted environment override first.
+    /// A leading `~` in a substituted value is expanded, but one in the input
+    /// itself is left for [`Self::expand`]. Unresolved references (including
+    /// cycles) retain `$NAME` but drop `${NAME}`.
+    ///
+    /// ```
+    /// let tex = cpathsea::CPathSea::builder().standalone().variable("ROOT", "tree").build()?;
+    /// assert_eq!(tex.var_value("MISSING"), None);
+    /// assert_eq!(tex.var_expand("$ROOT/$MISSING/${MISSING}"), "tree/$MISSING/");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn var_expand(&self, text: &str) -> String {
+        var_expand(self, text)
+    }
+}
+
+/// Look up a bare key with overrides and expand its value. See [`CPathSea::var_value`].
 pub fn var_value(cpse: &CPathSea, var: &str) -> Option<String> {
     let result = environment(cpse, var, true)
         .or_else(|| cnf_get(cpse, var))
@@ -52,6 +84,8 @@ pub fn var_value(cpse: &CPathSea, var: &str) -> Option<String> {
     result
 }
 
+/// Substitute references in text, preserving unknown `$NAME` but not `${NAME}`.
+/// See [`CPathSea::var_expand`] for precedence and examples.
 pub fn var_expand(cpse: &CPathSea, s: &str) -> String {
     expand_inner(cpse, s, &mut Vec::new())
 }

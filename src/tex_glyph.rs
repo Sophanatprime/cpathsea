@@ -33,20 +33,32 @@ use crate::{
 use itertools::Itertools;
 use std::path::PathBuf;
 
+/// Which lookup stage produced a bitmap. No stage invokes a font generator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlyphSource {
+    /// Requested name at the requested resolution or within tolerance.
     Normal,
+    /// Name from the font map at the requested resolution or within tolerance.
     Alias,
+    /// A configured alternative resolution for the original or mapped name.
     FallbackResolution,
+    /// Configured substitute font, possibly also at a fallback resolution.
     FallbackFont,
 }
 
+/// Existing bitmap returned by [`CPathSea::find_glyph`]. Fields describe the hit,
+/// which can differ from the original request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlyphFile {
+    /// Native path to the bitmap.
     pub path: PathBuf,
+    /// Font stem used for the successful lookup.
     pub name: String,
+    /// Matched resolution in dots per inch.
     pub dpi: u32,
+    /// Concrete [`FileFormat::Pk`] or [`FileFormat::Gf`], never `AnyGlyph`.
     pub format: FileFormat,
+    /// Stage that found this bitmap.
     pub source: GlyphSource,
 }
 
@@ -79,10 +91,14 @@ fn nearby(dpi: u32) -> impl Iterator<Item = u32> {
     std::iter::once(dpi).chain(range.filter(move |&size| size != dpi))
 }
 
+/// Whether the absolute DPI difference is at most `requested / 500 + 1`
+/// (integer division). This tests a candidate; it does not adjust the DPI.
 pub fn bitmap_tolerance(actual: u32, requested: u32) -> bool {
     actual.abs_diff(requested) <= requested / 500 + 1
 }
 
+/// Snap `dpi` to a rounded TeX half-magstep relative to `base` if within one
+/// DPI. Return the original `dpi` otherwise. Does not search for a bitmap.
 pub fn magstep_fix(dpi: u32, base: u32) -> u32 {
     for step in 0..40 {
         let mut factor = if step % 2 == 1 { 1.095445115 } else { 1.0 };

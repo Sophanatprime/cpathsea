@@ -71,22 +71,18 @@ impl Default for SecurityType {
     }
 }
 
+/// Explicit filename policy checks for [`CPathSea`]. Import this trait for
+/// `in_name_ok` and `out_name_ok`. Checks do not open a file for the caller,
+/// resolve symlinks or provide a sandbox. [`CPathSea::open_file`] does not
+/// run them automatically.
 pub trait FileSecurity {
-    /// Return `true` if that filename is acceptable to be opened for output at given `security` or `false` otherwise.
-    /// ## Panic
-    /// This method should never panic.
+    /// Check output against explicit flags instead of `openout_any`.
     fn out_name_ok_with_security(&self, fname: &str, security: SecurityType) -> bool;
-    /// Return `true` if that filename is acceptable to be opened for output by using *program*-specified security or `false` otherwise.
-    /// ## Panic
-    /// This method should never panic.
+    /// Check `openout_any`, logging rejection. See [`CPathSea::out_name_ok_silent`].
     fn out_name_ok(&self, fname: &str) -> bool;
-    /// Return `true` if that filename is acceptable to be opened for input at given `security` or `false` otherwise.
-    /// ## Panic
-    /// This method should never panic.
+    /// Check input against explicit flags instead of `openin_any`.
     fn in_name_ok_with_security(&self, fname: &str, security: SecurityType) -> bool;
-    /// Return `true` if that filename is acceptable to be opened for input by using *program*-specified security or `false` otherwise.
-    /// ## Panic
-    /// This method should never panic.
+    /// Check `openin_any`, logging rejection. See [`CPathSea::in_name_ok_silent`].
     fn in_name_ok(&self, fname: &str) -> bool;
 }
 
@@ -256,6 +252,9 @@ impl FileSecurity for CPathSea {
     }
 }
 
+/// Reproduce CLI name checks, **not** the library's [`FileSecurity`] policy.
+/// Input names (`output = false`) always pass. For output, `extended` also
+/// allows the variable trees where applicable. Windows uses CLI extension rules.
 pub fn kpsewhich_name_ok(cpse: &CPathSea, name: &str, output: bool, extended: bool) -> bool {
     if !output {
         return true;

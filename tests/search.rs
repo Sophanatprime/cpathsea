@@ -24,6 +24,97 @@ impl Drop for Tree {
 }
 
 #[test]
+fn resolve_tex_on_path() {
+    const EXPECTED: &str = "CPATHSEA_TEST_EXPECTED_ROOT";
+    if let Some(expected) = std::env::var_os(EXPECTED) {
+        let selected = cpathsea::resolve_tex_environment();
+        if expected.is_empty() {
+            assert!(selected.is_none());
+            return;
+        }
+        let root = PathBuf::from(expected);
+        let bin = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .find(|path| path.starts_with(&root))
+            .unwrap();
+        let instance = selected.unwrap().program("latex").build().unwrap();
+        let automatic = CPathSea::builder().program("latex").build().unwrap();
+        for tex in [instance, automatic] {
+            assert_eq!(
+                tex.var_value("SELFAUTOPARENT").unwrap(),
+                root.to_str().unwrap().replace('\\', "/")
+            );
+            assert_eq!(
+                tex.var_value("SELFAUTOLOC").unwrap(),
+                bin.to_str().unwrap().replace('\\', "/")
+            );
+            assert_eq!(
+                tex.find_path("fixture.tex", FileFormat::TeX, false),
+                Some(root.join("texmf-dist/tex/plain/fixture.tex"))
+            );
+        }
+        return;
+    }
+
+    let tree = Tree::new("path-order");
+    let install = |dir: &str, program: &str| {
+        let file = format!("{dir}/{program}{}", std::env::consts::EXE_SUFFIX);
+        tree.write(&file, "");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(tree.0.join(file), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        tree.0.join(dir)
+    };
+    let unknown = install("unknown/bin", "kpsewhich");
+    let tiny = install("微型 TeX/bin/test-platform", "tex");
+    let live = install("live/bin", "kpsewhich");
+    let mik = install("MiKTeX/miktex/bin/x64", "tex");
+    let config =
+        "TEXMFDBS = $SELFAUTOPARENT/texmf-dist\nTEXINPUTS = !!$SELFAUTOPARENT/texmf-dist/tex//\n";
+    tree.write("微型 TeX/texmf-dist/web2c/texmf.cnf", config);
+    tree.write("live/texmf.cnf", config);
+    for name in ["微型 TeX", "live"] {
+        tree.write(&format!("{name}/texmf-dist/tex/plain/fixture.tex"), "");
+        let index = if name == "live" {
+            "./tex/plain:\nfixture.tex\n"
+        } else {
+            "./tex/plain:\nfixture.tex\n./web2c:\ntexmf.cnf\n"
+        };
+        tree.write(&format!("{name}/texmf-dist/ls-R"), index);
+    }
+    tree.write("MiKTeX/miktex/config/miktex.ini", "");
+    tree.write("MiKTeX/tex/plain/fixture.tex", "");
+    let check = |dirs: &[&PathBuf], expected: &str| {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "resolve_tex_on_path", "--nocapture"])
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env_remove("TEXMFROOT")
+            .env_remove("TEXMFCNF")
+            .env_remove("TEXINPUTS")
+            .env(
+                EXPECTED,
+                if expected.is_empty() {
+                    PathBuf::new()
+                } else {
+                    tree.0.join(expected)
+                },
+            )
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    check(&[&unknown, &tiny, &live], "微型 TeX");
+    check(&[&live, &tiny], "live");
+    check(&[&mik, &live], "live");
+    check(&[&unknown, &mik], "");
+}
+
+#[test]
 fn ordered_expansion() {
     let instance = CPathSea::builder()
         .standalone()
@@ -39,6 +130,52 @@ fn ordered_expansion() {
         brace_expand(&instance, "目录/{甲,乙}/{一,二}"),
         "目录/甲/一;目录/乙/一;目录/甲/二;目录/乙/二"
     );
+}
+
+#[test]
+fn raw_config_effective_value_and_format_path_are_distinct() {
+    let tree = Tree::new("api-levels");
+    tree.write(
+        "texmf.cnf",
+        "TEXINPUTS = base\nTEXINPUTS.latex = $ROOT/{a,b}//\n",
+    );
+    let mut tex = CPathSea::builder()
+        .standalone()
+        .config_file(tree.0.join("texmf.cnf"))
+        .program("latex")
+        .variable("ROOT", "tree")
+        .variable("TEXINPUTS", "before;;after")
+        .build()
+        .unwrap();
+    assert_eq!(tex.cnf_hash()["TEXINPUTS"], "base");
+    assert_eq!(tex.cnf_get("TEXINPUTS"), Some("$ROOT/{a,b}//"));
+    assert_eq!(
+        tex.cnf_get("TEXINPUTS"),
+        cpathsea::cnf_get(&tex, "TEXINPUTS").as_deref()
+    );
+    assert_eq!(tex.var_value("TEXINPUTS").as_deref(), Some("before;;after"));
+    assert_eq!(tex.init_format_return_varlist(FileFormat::TeX), "TEXINPUTS");
+    assert!(tex
+        .format_paths(FileFormat::TeX)
+        .eq(["before", "tree/a//", "tree/b//", "after"]));
+    tex.apply_cnf_line("TEXINPUTS = new");
+    assert_eq!(tex.init_format(FileFormat::TeX), "new");
+    assert_eq!(tex.cnf_get("TEXINPUTS"), Some("$ROOT/{a,b}//"));
+}
+
+#[test]
+fn variable_references_and_bare_keys_use_different_qualifiers() {
+    let tex = CPathSea::builder()
+        .standalone()
+        .program("latex")
+        .variable("KEY.latex", "dotted")
+        .variable("KEY_latex", "underscore")
+        .variable("KEY", "base")
+        .build()
+        .unwrap();
+    assert_eq!(tex.var_value("KEY").as_deref(), Some("dotted"));
+    assert_eq!(tex.var_expand("$KEY/${KEY}"), "underscore/underscore");
+    assert_eq!(tex.var_expand("KEY"), "KEY");
 }
 
 #[test]

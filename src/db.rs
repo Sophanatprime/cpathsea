@@ -45,27 +45,38 @@ use crate::tex_file::init_format;
 use crate::types::*;
 use crate::CPathSea;
 
+/// Conventional filename of a TeX directory index.
 pub const DB_NAME: &str = "ls-R";
+/// Lowercase spelling accepted in addition to [`DB_NAME`].
 pub const DB_NAME_LC: &str = "ls-r";
+/// Index filenames in probe order. The same physical file is loaded only once.
 pub const DB_NAMES: &[&str] = &[DB_NAME, DB_NAME_LC];
+/// Filename of the optional alias table alongside an index.
 pub const ALIAS_NAME: &str = "aliases";
 
 #[derive(Debug, Default)]
+/// Ordered `(directory, filename)` records from `ls-R`, including repeated names.
+/// Reading a record does not check whether the file still exists. Obtain the
+/// active index with [`CPathSea::path_db`].
 pub struct DbPaths {
     entries: Vec<(Arc<String>, String)>,
     index: HashMap<compact_str::CompactString, usize>,
     duplicates: HashMap<usize, Vec<usize>>,
 }
 impl DbPaths {
+    /// Create an empty index independent of any search context.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Count records, not unique filenames.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+    /// Whether the index has no records.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+    /// Append a directory and basename without consulting the filesystem.
     pub fn insert(&mut self, dir: impl AsRef<str>, filename: impl AsRef<str>) {
         self.add(Arc::new(dir.as_ref().to_owned()), filename.as_ref());
     }
@@ -92,10 +103,12 @@ impl DbPaths {
                 (dir.as_str(), file.as_str())
             })
     }
+    /// Borrow `(directory, filename)` pairs in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
         self.entries.iter().map(|(dir, file)| (dir.as_ref(), file))
     }
     #[cfg(feature = "parallel")]
+    /// Indexed parallel counterpart of [`Self::iter`], independent of the search switch.
     pub fn par_iter(&self) -> impl IndexedParallelIterator<Item = (&String, &String)> {
         self.entries
             .par_iter()
@@ -104,88 +117,112 @@ impl DbPaths {
 }
 
 #[derive(Debug, Default)]
+/// Ordered filename aliases from `aliases`, distinct from bitmap font maps.
+/// Multiple real names may correspond to the same alias.
 pub struct DbAliases(Vec<(String, String)>);
 impl DbAliases {
+    /// Create an empty alias table.
     pub fn new() -> Self {
         DbAliases::default()
     }
 
+    /// Count all mappings, including duplicate aliases.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether there are no mappings.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Append `(alias, real)`. The on-disk file uses the opposite column order.
     pub fn insert(&mut self, alias: String, real: String) {
         self.0.push((alias, real));
     }
 
+    /// First real name matching `alias` exactly, without resolving further aliases.
     pub fn get_real_name(&self, alias: impl AsRef<str>) -> Option<&String> {
         self.0
             .iter()
             .find_map(|(name, real)| (alias.as_ref() == name).then_some(real))
     }
+    /// All exact matches for an alias in insertion order, without deduplication.
     pub fn get_real_names<'db>(&'db self, alias: &'db str) -> impl Iterator<Item = &'db str> {
         self.0
             .iter()
             .filter_map(move |(name, real)| (alias == name).then_some(real.as_str()))
     }
 
+    /// Borrow `(alias, real)` mappings in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = &(String, String)> {
         self.0.iter()
     }
 
     #[cfg(feature = "parallel")]
+    /// Parallel iterator over `(alias, real)` mappings.
     pub fn par_iter(&self) -> rayon::slice::Iter<'_, (String, String)> {
         self.0.par_iter()
     }
 
+    /// Borrow the alias column in mapping order, retaining duplicates.
     pub fn alias_names(&self) -> impl Iterator<Item = &String> {
         self.0.iter().map(|v| &v.0)
     }
 
+    /// Borrow the real-name column in the same order as [`Self::alias_names`].
     pub fn real_names(&self) -> impl Iterator<Item = &String> {
         self.0.iter().map(|v| &v.1)
     }
 }
 
 #[derive(Debug, Default)]
+/// Roots of loaded, nonempty indexes, **not** every directory listed in `ls-R`.
+/// See [`CPathSea::db_dir_list`] for the active roots.
 pub struct DbDirectories(Vec<String>);
 
 impl DbDirectories {
+    /// Create an empty root list.
     pub fn new() -> Self {
         DbDirectories::default()
     }
 
+    /// Count roots in the list.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether no roots have been recorded.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Append a root verbatim, without normalization or deduplication.
     pub fn insert(&mut self, dir: String) {
         self.0.push(dir);
     }
 
+    /// Test exact string membership, including trailing separators. This does
+    /// not test whether a child directory is covered by the index.
     pub fn contains(&self, dir: impl AsRef<str>) -> bool {
         self.0.iter().any(|item| item == dir.as_ref())
     }
 
+    /// Borrow roots in loading order.
     pub fn iter(&self) -> impl Iterator<Item = &String> {
         self.0.iter()
     }
 
     #[cfg(feature = "parallel")]
+    /// Indexed parallel counterpart of [`Self::iter`].
     pub fn par_iter(&self) -> impl IndexedParallelIterator<Item = &String> {
         self.0.par_iter()
     }
 }
 
 #[derive(Debug, Default)]
+/// Standalone index, roots and alias table. Loading files into this object
+/// does not replace the lazily initialized index of the supplied [`CPathSea`].
 pub struct Db {
     pub(crate) path_db: DbPaths,       // the hash table for all ls-R's
     pub(crate) alias_db: DbAliases,    // the hash table for the aliases
@@ -193,11 +230,13 @@ pub struct Db {
 }
 
 impl Db {
+    /// Create an empty database without reading files.
     pub fn new() -> Db {
         Db::default()
     }
 
-    /// Build a [`Db`] from `paths` and `aliases`.
+    /// Read `paths` in order, then `aliases`, skipping invalid or unreadable files.
+    /// Use [`Self::add_path_db`] and [`Self::add_alias_db`] to check each result.
     ///
     /// ### Arguments
     /// - `paths`: paths to `ls-R` files.
@@ -234,20 +273,22 @@ impl Db {
         &self.db_dirs
     }
 
-    /// Extend `ls-R` db from `path`. Return `true` if is succeed and non-empty.
+    /// Append records from one UTF-8 `ls-R` file. Returns `true` if it added entries.
     pub fn add_path_db(&mut self, cpse: &CPathSea, path: impl AsRef<Path>) -> bool {
         path_db_build(cpse, self, path)
     }
 
-    /// Build an `aliases` database. Return `true` if is succeed (may be empty).
+    /// Append mappings from a UTF-8 `aliases` file. A readable empty file succeeds.
     pub fn add_alias_db(&mut self, cpse: &CPathSea, alias: impl AsRef<Path>) -> bool {
         alias_db_build(cpse, self, alias)
     }
 
+    /// First matching real filename. See [`DbAliases::get_real_name`].
     pub fn get_real_name(&self, alias: impl AsRef<str>) -> Option<&String> {
         self.alias_db().get_real_name(alias)
     }
 
+    /// All matching real filenames. See [`DbAliases::get_real_names`].
     pub fn get_real_names<'db>(&'db self, alias: &'db str) -> impl Iterator<Item = &'db str> {
         self.alias_db().get_real_names(alias)
     }

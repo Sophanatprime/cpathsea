@@ -262,7 +262,9 @@ impl CPathSea {
         std::fs::File::open(path)
     }
 
-    /// Raw merged configuration, before variable expansion and environment overrides.
+    /// Borrow the merged configuration by exact key, before variable expansion
+    /// and overrides. `get("TEXINPUTS")` does not try `TEXINPUTS.<program>`;
+    /// [`Self::cnf_get`] does. Use [`Self::var_value`] for effective values.
     pub fn cnf_hash(&self) -> &Cnf {
         &self.cnf
     }
@@ -280,18 +282,22 @@ impl CPathSea {
         &self.database().alias_db
     }
 
-    /// Return the directories covered by the filename database.
+    /// Return roots of successfully loaded, nonempty indexes. This may be a
+    /// subset of [`Self::format_paths`] for [`FileFormat::Db`].
     pub fn db_dir_list(&self) -> &DbDirectories {
         &self.database().db_dirs
     }
 
-    /// Like [`Self::find_path`], but return a UTF-8 path with `/` separators.
+    /// Like [`Self::find_path`], but format the first hit with
+    /// [`crate::path_search::output`]. A non-UTF-8 first path yields `None`.
     pub fn find_file(&self, name: &str, format: FileFormat, must_exist: bool) -> Option<String> {
         self.find_path(name, format, must_exist)
             .and_then(|path| crate::path_search::output(&path))
     }
 
     /// Find the first file using format-specific suffixes and search paths.
+    /// Unlike [`Self::path_search`], this chooses the path from `format` and
+    /// can append a suffix. Use [`Self::find_paths`] for multiple hits.
     /// `must_exist` permits a disk retry after a database miss, except under `!!`.
     /// No missing file is generated.
     pub fn find_path(&self, name: &str, format: FileFormat, must_exist: bool) -> Option<PathBuf> {

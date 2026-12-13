@@ -29,6 +29,17 @@ fn main() -> std::io::Result<()> {
 
 ## 独立部署与配置选择
 
+只按当前进程的 `PATH` 选择安装时，使用 `resolve_tex_environment()`。它按目录顺序查找 `kpsewhich` 或 `tex`（Windows 下为 `.exe`），不会启动它们。前一个目录只有 `tex` 时也优先于后一个目录的 `kpsewhich`。没有可识别的安装时返回 `None`。更改 `PATH` 后重新调用即可，已有实例不受影响。
+
+```rust
+if let Some(builder) = cpathsea::resolve_tex_environment() {
+    let tex = builder.program("xelatex").build()?;
+    let article = tex.find_path("article.cls", cpathsea::FileFormat::TeX, true);
+}
+```
+
+返回的 `Builder` 不继承进程变量覆盖。只按受支持的 `texmf.cnf` 布局识别，跳过相对 `PATH` 项、只有可执行文件的目录和仅使用原生 FNDB 的 MiKTeX 安装，不回退到递归扫描。配置内容由 `build()` 读取，读取失败时返回错误。
+
 `cpsewhich` 不必安装在 TDS 中。可直接指定首个配置文件，无需设置环境变量：
 
 ```powershell
@@ -73,7 +84,7 @@ cpsewhich --show-path=tex
 
 - `TEXMFCNF` 接受目录列表，也可直接指向 `texmf.cnf`。目录列表中排在前面的配置优先。首尾或连续分隔符可插入默认搜索路径。未要求插入默认路径时，不会因指定目录缺文件而读取另一套安装的配置。`--cnf-line` 在加载后覆盖变量，不能选择启动配置。
 - `TEXMFROOT` 指定安装根和 `SELFAUTO*` 的推导基准；两者同时存在时，`TEXMFCNF` 仍决定读取哪些文件。未指定根时，可从标准的 `texmf-dist/web2c` 等目录反推安装根。独立配置若不属于 TeX Live 树，应自行定义其需要的根变量和搜索路径。
-- 两者均未指定时，先检查当前程序所在的安装树或程序旁的 `texmf.cnf`，然后按 `PATH` 顺序查找能定位到配置的 `kpsewhich`，不执行它。不会因为工作目录里恰好有 `texmf.cnf` 就加载它。没有配置时仍可用 `--path`、格式环境变量或当前目录；`KPATHSEA_WARNING=0` 关闭缺少配置的提示。
+- 两者均未指定时，先检查当前程序所在的安装树或程序旁的 `texmf.cnf`，然后按与 `resolve_tex_environment()` 相同的规则查找 `PATH`。不会因为工作目录里恰好有 `texmf.cnf` 就加载它。没有配置时仍可用 `--path`、格式环境变量或当前目录；`KPATHSEA_WARNING=0` 关闭缺少配置的提示。
 - 库调用可用 `config_files()` 查看实际加载的文件。显式 `config_file` 选定文件，`tex_live` 选定根；要隔离进程中已有的环境变量，使用 `CPathSea::builder().standalone().tex_live(root).build()`。
 
 ## 查找与公开接口

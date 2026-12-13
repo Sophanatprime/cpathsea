@@ -41,6 +41,7 @@ use std::{
 pub struct Builder {
     program: Option<String>,
     installation: Option<PathBuf>,
+    resolved_bin: Option<PathBuf>,
     first_cnf_file: Option<PathBuf>,
     files: Vec<PathBuf>,
     roots: Vec<PathBuf>,
@@ -103,26 +104,61 @@ fn from_bin(dir: &Path) -> Option<PathBuf> {
     tree_root(root).or_else(|| root.join(CNF_NAME).is_file().then(|| root.to_owned()))
 }
 
-fn discover(exe_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(root) = exe_dir.and_then(from_bin) {
-        return Some(root);
-    }
+/// Return an isolated [`Builder`] for the first kpathsea-compatible tree on `PATH`.
+///
+/// Each absolute directory is checked for `kpsewhich` and `tex` before moving
+/// to the next directory. A recognized `texmf.cnf` location is required; a
+/// binary or a bare file tree alone does not qualify. Returns `None` on a miss.
+/// No program is run. [`Builder::build`] reads the configuration and reports
+/// I/O or UTF-8 errors. The builder ignores inherited variable overrides.
+/// Call again after changing `PATH` to select a different installation.
+///
+/// ```no_run
+/// if let Some(builder) = cpathsea::resolve_tex_environment() {
+///     let tex = builder.program("xelatex").build()?;
+///     let article = tex.find_path("article.cls", cpathsea::FileFormat::TeX, true);
+/// }
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn resolve_tex_environment() -> Option<Builder> {
+    let (root, bin) = installation_on_path()?;
+    Some(Builder {
+        resolved_bin: Some(bin),
+        ..Builder::default().standalone().tex_live(root)
+    })
+}
+
+fn installation_on_path() -> Option<(PathBuf, PathBuf)> {
     let paths = env::var_os("PATH")?;
-    let program = if cfg!(windows) {
-        "kpsewhich.exe"
+    let programs = if cfg!(windows) {
+        ["kpsewhich.exe", "tex.exe"]
     } else {
-        "kpsewhich"
+        ["kpsewhich", "tex"]
     };
     env::split_paths(&paths)
         .filter(|dir| dir.is_absolute())
         .find_map(|dir| {
-            let exe = dir.join(program);
-            if !exe.is_file() {
-                return None;
-            }
-            from_bin(&dir).or_else(|| {
-                let target = std::fs::canonicalize(exe).ok()?;
-                from_bin(target.parent()?)
+            programs.iter().find_map(|program| {
+                let exe = dir.join(program);
+                let metadata = exe.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if metadata.permissions().mode() & 0o111 == 0 {
+                        return None;
+                    }
+                }
+                let installation = |bin: &Path| {
+                    bin.to_str()?;
+                    Some((from_bin(bin)?, bin.to_owned()))
+                };
+                installation(&dir).or_else(|| {
+                    let target = std::fs::canonicalize(exe).ok()?;
+                    installation(target.parent()?)
+                })
             })
         })
 }
@@ -318,8 +354,16 @@ impl Builder {
         self
     }
     /// Select an installation root instead of inferring it from the executable or `PATH`.
+    ///
+    /// Pass the directory containing `bin` and `texmf-dist`, with or without a
+    /// year component. The installation's configuration determines `TEXMFLOCAL`
+    /// and `TEXMFDBS`. Inherited `TEXMFCNF` does not select a different tree,
+    /// but other variables can still override its settings. Combine with
+    /// [`Self::standalone`] for isolation. Unlike [`Self::first_cnf_file`],
+    /// this does not require a configuration file to exist.
     pub fn tex_live(mut self, root: impl Into<PathBuf>) -> Self {
         self.installation = Some(root.into());
+        self.resolved_bin = None;
         self
     }
     /// Read this UTF-8 file first, then follow its `TEXMFCNF` once.
@@ -339,6 +383,8 @@ impl Builder {
         self
     }
     /// Add a database root and fallback recursive search tree for unconfigured formats.
+    /// This does not discover `texmf.cnf`. Use [`Self::tex_live`] for a full
+    /// installation. `TEXMFDBS` and format-specific variables can override the roots.
     pub fn search_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.roots.push(root.into());
         self
@@ -348,7 +394,10 @@ impl Builder {
         self.variables.insert(name.into(), value.into());
         self
     }
-    /// Disable automatic configuration and inherited environment overrides.
+    /// Disable automatic installation discovery and inherited variable overrides.
+    /// Explicit [`Self::tex_live`], [`Self::config_file`], [`Self::first_cnf_file`]
+    /// and [`Self::variable`] settings still apply. Tilde expansion can still
+    /// consult the current user's home directory when `HOME` is not supplied.
     pub fn standalone(mut self) -> Self {
         self.standalone = true;
         self
@@ -458,6 +507,7 @@ impl Builder {
                 && cpse.env("TEXMFROOT").is_none()
                 && exe_dir
                     .is_some_and(|dir| dir.join(CNF_NAME).is_file() && from_bin(dir).is_none());
+            let mut resolved_bin = self.resolved_bin;
             let root = self.installation.or_else(|| {
                 if !self.files.is_empty() {
                     return self
@@ -485,10 +535,14 @@ impl Builder {
                     }
                 }
                 if self.standalone || portable {
-                    None
-                } else {
-                    discover(exe_dir)
+                    return None;
                 }
+                if let Some(root) = exe_dir.and_then(from_bin) {
+                    return Some(root);
+                }
+                let (root, bin) = installation_on_path()?;
+                resolved_bin = Some(bin);
+                Some(root)
             });
             if explicit || !self.files.is_empty() {
                 if let Some(root) = &root {
@@ -497,7 +551,7 @@ impl Builder {
                 }
             }
             let defaults = if let Some(root) = &root {
-                installation_paths(&mut cpse, root, exe_dir)?
+                installation_paths(&mut cpse, root, resolved_bin.as_deref().or(exe_dir))?
             } else {
                 if let Some(dir) = exe_dir {
                     cpse.variables

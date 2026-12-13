@@ -31,6 +31,8 @@ use crate::{
 };
 use FileFormat::*;
 
+/// Built-in `(format, label, abbreviation)` entries in CLI matching order.
+/// An empty abbreviation means the format has no short name in this table.
 pub const FORMATS: &[(FileFormat, &str, &str)] = &[
     (Gf, "gf", ""),
     (Pk, "pk", ""),
@@ -94,6 +96,8 @@ pub const FORMATS: &[(FileFormat, &str, &str)] = &[
     (Woff, "woff", ""),
 ];
 
+/// Match an exact, case-sensitive CLI abbreviation (including `pfb`, `otf`, `ttf`).
+/// Use [`find_format`] for labels, suffixes and filenames.
 pub fn format_abbr(name: &str) -> Option<FileFormat> {
     match name {
         "pfb" => Some(Type1),
@@ -105,6 +109,10 @@ pub fn format_abbr(name: &str) -> Option<FileFormat> {
     }
 }
 
+/// Infer a built-in format without inspecting a file. With `filename = true`,
+/// match the end of a filename; otherwise match a whole label, abbreviation
+/// or suffix. Special names such as `texmf.cnf` take precedence in both modes.
+/// Instance-specific suffix overrides are not consulted.
 pub fn find_format(name: &str, filename: bool) -> Option<FileFormat> {
     let same = |left: &str, right: &str| {
         if cfg!(windows) {
@@ -153,6 +161,8 @@ pub fn find_format(name: &str, filename: bool) -> Option<FileFormat> {
     })
 }
 
+/// Render `--help-formats` for this instance, including raw paths and their sources.
+/// To obtain an expanded search list use [`CPathSea::init_format`].
 pub fn help_formats(cpse: &CPathSea) -> String {
     use std::fmt::Write;
     let mut result = String::new();

@@ -36,6 +36,9 @@ use crate::is_env_sep as is_cpse_sep;
 use crate::types::*;
 use crate::CPathSea;
 
+/// Whether the name bypasses search directories: it has a filesystem root,
+/// or `relative_ok` is true and it starts with `./` or `../` (also `\` on Windows).
+/// Unlike [`Path::is_absolute`], a drive-less rooted Windows path qualifies.
 pub fn is_absolute_p(path: &str, relative_ok: bool) -> bool {
     let bytes = path.as_bytes();
     let explicit_relative = relative_ok
@@ -102,14 +105,25 @@ impl<'p> Iterator for PathComponents<'p> {
     }
 }
 
+/// Borrow elements of a TeX search list without expanding them. Separators
+/// inside braces are retained. Use [`CPathSea::element_dirs`] for directories
+/// matched by **one** expanded element.
 #[derive(Clone)]
 pub struct PathElement<'p> {
     path: &'p str,
     index: usize,
+    /// Preserve empty elements, including a trailing one, in nonempty input.
     pub allow_empty: bool,
 }
 
 impl PathElement<'_> {
+    /// Split on `;` (also `:` outside Windows), respecting nested braces.
+    /// The empty string always yields zero elements.
+    ///
+    /// ```
+    /// let parts = cpathsea::PathElement::new("a;{b;c};;", true);
+    /// assert!(parts.eq(["a", "{b;c}", "", ""]));
+    /// ```
     pub fn new(path: &str, allow_empty: bool) -> PathElement<'_> {
         PathElement {
             path,
@@ -169,12 +183,17 @@ impl<'p> Iterator for PathElement<'p> {
     }
 }
 
+/// Lazy UTF-8 results for several candidate names, searched together in path order.
+/// Prefer [`CPathSea::path_search_list`] for native paths or first-match lookup.
 pub struct PathSearcher<'cp, R, T: Iterator<Item = R>> {
     pending: Option<(&'cp CPathSea, &'cp str, T, bool)>,
     results: Option<PathIter<'cp>>,
 }
 
 impl<'cp, R, T: Iterator<Item = R>> PathSearcher<'cp, R, T> {
+    /// Search an expanded path for pre-expanded names without suffix inference.
+    /// Work begins on `next()`. The candidate iterator must be replayable.
+    /// `must_exist` permits disk retry on index misses, except on `!!` elements.
     pub fn new(
         cpse: &'cp CPathSea,
         path: &'cp str,
@@ -202,6 +221,8 @@ where
     }
 }
 
+/// Format a native path for CLI output. Returns `None` for non-UTF-8 paths.
+/// On Windows, convert separators to `/` and lowercase an initial drive letter.
 pub fn output(path: &Path) -> Option<String> {
     let mut text = crate::config::path_string(path).ok()?;
     if cfg!(windows)
@@ -213,6 +234,8 @@ pub fn output(path: &Path) -> Option<String> {
     Some(text)
 }
 
+/// Open a regular file to test readability and return the original path on success.
+/// Does not search, expand a name or apply a filename policy.
 pub fn readable_file(file: impl AsRef<Path>) -> Option<PathBuf> {
     let file = file.as_ref();
     if file.is_file() && std::fs::File::open(file).is_ok() {
@@ -338,6 +361,10 @@ where
     None
 }
 
+/// CLI-style UTF-8 lookup: enumerate existing directories in a brace-expanded list
+/// before searching. This resolves `//` and **strips `!!`**, unlike [`search_path`].
+/// Expands variables and `~` in `name`, not in `expanded`. `all` selects all
+/// distinct hits; `must_exist` permits retrying disk after an index miss.
 pub fn search_expanded_path<'a>(
     cpse: &'a CPathSea,
     expanded: &'a str,
@@ -373,6 +400,9 @@ pub fn search_expanded_path<'a>(
     )
 }
 
+/// Search a prepared list, retaining `!!` and `//` for the search engine.
+/// Returns UTF-8 strings, unlike [`CPathSea::path_search`]. `all` selects all
+/// distinct hits instead of the first. `must_exist` never overrides `!!`.
 pub fn search_path<'a>(
     cpse: &'a CPathSea,
     path: &'a str,
@@ -390,8 +420,12 @@ pub fn search_path<'a>(
 }
 
 impl CPathSea {
-    /// Find the first match for a variable- and tilde-expanded name without adding suffixes.
-    /// Pass an already expanded path list. `must_exist` allows disk fallback except for `!!`.
+    /// Expand variables and `~` in `name` and find the first hit without adding suffixes.
+    /// Pass a list prepared by [`Self::brace_expand`] or [`Self::init_format`],
+    /// not [`Self::path_expand`] (which removes `!!`). `must_exist` permits disk
+    /// retry after an index miss except on `!!` elements. Without a covering index,
+    /// ordinary elements are searched on disk even if `must_exist` is false.
+    /// For automatic format paths and suffixes use [`Self::find_path`].
     pub fn path_search(&self, path: &str, name: &str, must_exist: bool) -> Option<PathBuf> {
         let name = crate::expand::expand(self, name);
         search(self, path, std::iter::once(name), must_exist, false).next()

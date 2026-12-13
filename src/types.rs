@@ -35,19 +35,29 @@ use parking_lot::Mutex;
 
 pub use crate::db::{Db, DbAliases, DbDirectories, DbPaths};
 
+/// Directory separator used in portable TeX path strings, not native `PathBuf`s.
 pub const DIR_SEP: char = '/';
+/// Search-list output separator. Input also accepts `:` on non-Windows platforms.
 pub const ENV_SEP: char = ';';
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
+/// Variable and parsing errors. [`crate::Builder::build`] reports I/O errors separately.
 pub enum Error {
+    /// The named environment variable is absent.
     EnvVarNotPresent(OsString),
+    /// The named environment variable cannot be represented as UTF-8.
     EnvVarNotUnicode(OsString),
+    /// A textual option could not be parsed.
     FromStr {
+        /// Requested Rust type, for example `DebugKinds`.
         target_type: &'static str,
+        /// Input that failed to parse.
         current_str: String,
     },
+    /// Reason a configuration assignment was rejected.
     CnfLine(String),
+    /// Diagnostic without a more specific category.
     Unknown(String),
 }
 
@@ -82,17 +92,20 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Synchronized recording sink, not a filesystem handle. Write errors are logged
+/// rather than returned. [`crate::CPathSea::open_file`] returns [`std::fs::File`].
 pub struct File {
     inner: Mutex<Box<dyn std::io::Write + Send + Sync>>,
 }
 
 impl File {
+    /// Wrap a writer for shared, serialized access.
     pub fn new<T: std::io::Write + Send + Sync + 'static>(writer: T) -> Self {
         File {
             inner: Mutex::new(Box::new(writer)),
         }
     }
-    /// Record the value of `s`.
+    /// Write UTF-8 bytes verbatim, without a newline.
     pub fn write_str(&self, s: &str) {
         let mut lock = self.inner.lock();
         lock.write_all(s.as_bytes())
@@ -111,7 +124,7 @@ impl File {
             })
             .unwrap_or_default();
     }
-    /// Flush the buffer, ensuring that all intermediately buffered contents reach their destination.
+    /// Flush the writer. `s` is diagnostic context only and is not written.
     pub fn flush(&self, s: &str) {
         let mut lock = self.inner.lock();
         lock.flush()
@@ -138,9 +151,12 @@ impl<T: std::io::Write + Sync + Send + 'static> From<T> for File {
     }
 }
 
+/// Recording sink for names of input files.
 pub type RecordInput = File;
 
 #[derive(Debug, Default, Clone)]
+/// Merged, unexpanded key/value map. Use [`crate::CPathSea::cnf_hash`] for
+/// exact keys and [`crate::CPathSea::cnf_get`] for program-qualified lookup.
 pub struct Cnf(HashMap<String, String>);
 impl Deref for Cnf {
     type Target = HashMap<String, String>;
@@ -157,13 +173,18 @@ impl DerefMut for Cnf {
 #[non_exhaustive]
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Search category selecting path variables and suffix rules. Use
+/// [`crate::CPathSea::suffixes`] for the active suffixes and
+/// [`crate::CPathSea::init_format`] for the resolved search list.
+/// Searches never generate missing files.
 pub enum FileFormat {
     /// `gf`. Generic font bitmap. Variable: `<program>FONTS`, `GFFONTS`, `GLYPHFONTS`, `TEXFONTS`. Suffix: `gf`.
     Gf,
-    /// `pk`. Packed bitmap fonts. Variable: `<PROGRAM>FONTS` (program being `XDVI`, etc.), `PKFONTS`, `TEXPKS`, `GLYPHFONTS`, `TEXFONTS`. Suffix: `pk`. Dynamic creation program: `mktexpk`.
+    /// `pk`. Packed bitmap fonts. Variable: `<PROGRAM>FONTS` (program being `XDVI`, etc.), `PKFONTS`, `TEXPKS`, `GLYPHFONTS`, `TEXFONTS`. Suffix: `pk`.
     Pk,
-    AnyGlyph, // gf and pk
-    /// `tfm`. TeX font metrics. Variable: `TFMFONTS`, `TEXFONTS`. Suffix: `.tfm`. Dynamic creation program: `mktextfm`.
+    /// Try PK before GF at each candidate DPI in [`crate::CPathSea::find_glyph`].
+    AnyGlyph,
+    /// `tfm`. TeX font metrics. Variable: `TFMFONTS`, `TEXFONTS`. Suffix: `.tfm`.
     Tfm,
     /// `afm`. Adobe font metrics. Variable: `AFMFONTS`. Suffix: `.afm`.
     Afm,
@@ -183,7 +204,7 @@ pub enum FileFormat {
     FontMap,
     /// `mem`. MetaPost memory dump. Variable: `MPMEMS`. Suffix: `.mem`.
     Mem,
-    /// `mf`. Metafont source. Variable: `MFINPUTS`. Suffix: `.mf`. Dynamic creation program: `mktexmf`.
+    /// `mf`. Metafont source. Variable: `MFINPUTS`. Suffix: `.mf`.
     Mf,
     /// `mfpool`. Metafont program strings. Variable: `MFPOOL`, `TEXMFINI`. Suffix: `.pool`.
     MfPool,
@@ -195,13 +216,13 @@ pub enum FileFormat {
     MpPool,
     /// MetaPost support. MetaPost support files, used by DMP. Variable: `MPSUPPORT`.
     MpSupport,
-    /// `ocp`. Omega compiled process files. Variable `OCPINPUTS`. Suffix `.ocp`. Dynamic creation program: `MakeOmetaOCP`.
+    /// `ocp`. Omega compiled process files. Variable `OCPINPUTS`. Suffix `.ocp`.
     Ocp,
-    /// `ofm`. Omega font metrics. Variable: `OFMFONTS`, `TEXFONTS`. Suffix: `.ofm`, `.tfm`. Dynamic creation program: `MakeOmegaOFM`.
+    /// `ofm`. Omega font metrics. Variable: `OFMFONTS`, `TEXFONTS`. Suffix: `.ofm`, `.tfm`.
     Ofm,
     /// `opl`. Omega property lists. Variable: `OPLFONTS`, `TEXFONTS`. Suffix: `.opl`.
     Opl,
-    /// `otp`. Omega translation process files. Variable: `OPTINPUTS`. Suffix: `.otp`.
+    /// `otp`. Omega translation process files. Variable: `OTPINPUTS`. Suffix: `.otp`.
     Otp,
     /// `ovf`. Omega virtual fonts. Variable: `OVFFONTS`, `TEXFONTS`. Suffix: `.ovf`.
     Ovf,
@@ -209,9 +230,9 @@ pub enum FileFormat {
     Ovp,
     /// `graphics/figure`. Encapsulated PostScript figures. Variable: `TEXPICTS`, `TEXINPUTS`. Additional suffix: `.eps`, `.epsi`.
     Pict,
-    /// `tex`. TeX source. Variable: `TEXINPUTS`. Suffix: `.tex`. additional suffix: none, because such a list cannot be complete. Dynamic creation program: `mktextex`.
+    /// `tex`. TeX source. Variable: `TEXINPUTS`. Suffix: `.tex`. Recognizes existing suffixes such as `.sty` and `.cls`.
     TeX,
-    /// `TeX system documentation`. Documentation files fot TeX system. Variable: `TEXDOCS`.
+    /// TeX system documentation. Variable: `TEXDOCS`.
     TeXDoc,
     /// `texpool`. TeX program strings. Variable: `TEXPOOL`, `TEXMFINI`. Suffix: `.pool`.
     TeXPool,
@@ -221,7 +242,7 @@ pub enum FileFormat {
     TeXPsHeader,
     /// `Troff fonts`. Troff fonts, used by DMP. Variable: `TRFONTS`.
     TroffFont,
-    /// `type1 fonts`. Type 1 PostScript outline fonts. Variable: `T1FONTS`, `T1INPUTS`, `TEXPSHEADERS`, `DVIPSHEADERS`. Suffix: `.pfa`, `.pfb`.
+    /// Type 1 outline fonts. Variables: `T1FONTS`, `T1INPUTS`, `TEXFONTS`, `TEXPSHEADERS`, `PSHEADERS`. Suffixes: `.pfa`, `.pfb`.
     Type1,
     /// `vf`. Virtual Fonts. Variable: `VFFONTS`, `TEXFONTS`. Suffix: `.vf`.
     Vf,
@@ -235,7 +256,9 @@ pub enum FileFormat {
     Type42,
     /// `web2c files`. Files specific to the web2c implementation. Variable: `WEB2C`.
     Web2C,
+    /// Program-specific text input, using the uppercased program name plus `INPUTS`.
     ProgramText,
+    /// Program-specific binary input. Shares the path rule of [`Self::ProgramText`].
     ProgramBinary,
     /// `misc fonts`. Font-related files that don't fit the other categories. Variable: `MISCFONTS`.
     MiscFonts,
@@ -245,11 +268,11 @@ pub enum FileFormat {
     Cweb,
     /// `enc files`. Encoding vectors. Variable: `ENCFONTS`. Suffix: `.enc`.
     Enc,
-    /// `cmap`. Character map files. Variable: `CMAPFONTS`. Suffix: `.cmap`.
+    /// Character maps. Variables: `CMAPFONTS`, `TEXFONTS`. No suffix is appended.
     Cmap,
     /// `subfont definition files`. Variable: `SFDFONTS`. Suffix: `.sfd`.
     Sfd,
-    /// `opentype fonts`. OpenType fonts. Variable `OPENTYPEFONTS`.
+    /// OpenType fonts. Variables: `OPENTYPEFONTS`, `TEXFONTS`. Suffixes: `.otf`, `.OTF`.
     OpenType,
     /// `pdftex config`. PDFTeX-specific configuration files. Variable: `PDFTEXCONFIG`.
     PdftexConfig,
@@ -261,9 +284,9 @@ pub enum FileFormat {
     Lua,
     /// `font feature files`. Primarily for OpenType font features. Variable: `FONTFEATURES`. Suffix: `.fea`.
     Fea,
-    /// `font cid map`. CJK mapping. Variable: `FONTCIDMAPS`. Suffix: `.cid`.
+    /// CJK mapping. Variable: `FONTCIDMAPS`. Suffixes: `.cid`, `.cidmap`.
     Cid,
-    /// `mlbib`. MlBibTeX bibliography source. Variable: `MLBIBINPUTS`, `BIBINPUTS`, `TEXBIB`. Suffix: `.mlbib`.
+    /// MlBibTeX bibliography source. Variables: `MLBIBINPUTS`, `BIBINPUTS`, `TEXBIB`. Suffixes: `.mlbib`, `.bib`.
     MlBib,
     /// `mlbst`. MlBibTeX style. Variable: `MLBSTINPUTS`, `BSTINPUTS`. Suffix: `.mlbst`, `.bst`.
     MlBst,
@@ -278,12 +301,15 @@ pub enum FileFormat {
 }
 
 impl FileFormat {
+    /// Number of built-in format slots, including the WOFF extension.
     pub const fn counts() -> usize {
         FileFormat::Woff as usize + 1
     }
 }
 
 bitflags! {
+    /// Kpathsea-compatible debug mask for [`crate::Builder::debug`]. Output uses
+    /// the `log` facade. Generator-related bits are accepted for compatibility only.
     #[derive(Debug, Default, Clone, Copy, PartialEq)]
     pub struct DebugKinds: u16 {
         /// Report `stat` calls.
@@ -323,6 +349,7 @@ bitflags! {
         const VARS = 64;
         /// Activates debugging printout specific to `gsftopk` program.
         const GSFTOPK_DEBUG = 128;
+        /// Reserved bit in the upstream debug mask.
         const _IMPOSSIBLE_1 = 256;
         /// If you use the optional mktex programs instead of the traditional
         /// shell scripts, this will report the name of the site file (`mktex.cnf`
