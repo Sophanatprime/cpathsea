@@ -33,7 +33,29 @@ const fn case(name: &'static str, args: &'static [&'static str], status: i32) ->
     }
 }
 
-const PROBE_PATH: &str = "./index/sub;!!./locked;tree/red/leaf";
+#[cfg(windows)]
+macro_rules! paths {
+    ($first:literal $(, $next:literal)+) => { concat!($first, $(";", $next),+) };
+}
+#[cfg(not(windows))]
+macro_rules! paths {
+    ($first:literal $(, $next:literal)+) => { concat!($first, $(":", $next),+) };
+}
+
+#[cfg(windows)]
+macro_rules! var_dir {
+    () => {
+        "C:/cpse-var"
+    };
+}
+#[cfg(not(windows))]
+macro_rules! var_dir {
+    () => {
+        "/cpse-var"
+    };
+}
+
+const PROBE_PATH: &str = paths!("./index/sub", "!!./locked", "tree/red/leaf");
 const INDEX: &[(&str, &str)] = &[("TEXMFDBS", "./index"), ("TEXINPUTS", PROBE_PATH)];
 
 const INDEX_PROBES: &[&str] = &["--all", "known.tex", "inside.tex", "absent.tex"];
@@ -79,16 +101,16 @@ const CASES: &[Case] = &[
                 "--cnf-line=CP_LEAF=old",
                 "--cnf-line=CP_LEAF={one,t{wo,hree}}",
                 "--cnf-line=CP_BRANCH=${CP_LEAF}/{a,b}",
-                "--cnf-line=CP_LIST=.;~;$CP_BRANCH",
-                "--expand-path=tree/{red,{blue,missing}}//leaf;absent",
-                "--expand-braces=!!~/dir;{a,b}{1,{2,3}};${CP_BRANCH}/{,x};a;;b;",
+                paths!("--cnf-line=CP_LIST=.", "~", "$CP_BRANCH"),
+                paths!("--expand-path=tree/{red,{blue,missing}}//leaf", "absent"),
+                paths!("--expand-braces=!!~/dir", "{a,b}{1,{2,3}}", "${CP_BRANCH}/{,x}", "a", "", "b", ""),
                 "--expand-var=$CP_BRANCH|${CP_LEAF}tail|$CP_UNDEFINED_314159|${CP_UNDEFINED_314159}|$$",
             ],
             0,
         )
     },
     Case {
-        env: &[("TEXINPUTS", "tree/red;;tree/blue")],
+        env: &[("TEXINPUTS", paths!("tree/red", "", "tree/blue"))],
         ..case(
             "default-middle",
             &[
@@ -102,20 +124,20 @@ const CASES: &[Case] = &[
         )
     },
     Case {
-        env: &[("TTFONTS", "tree/red;")],
+        env: &[("TTFONTS", paths!("tree/red", ""))],
         ..case(
             "default-tail",
             &[
                 "--expand-path=$TTFONTS",
-                "--show-path=ttf",
+                "--show-path=.ttf",
                 "--var-value=TTFONTS",
             ],
             0,
         )
     },
     Case {
-        env: &[("OPENTYPEFONTS", ";tree/blue")],
-        ..case("default-head", &["--expand-path=$OPENTYPEFONTS", "--show-path=otf"], 0)
+        env: &[("OPENTYPEFONTS", paths!("", "tree/blue"))],
+        ..case("default-head", &["--expand-path=$OPENTYPEFONTS", "--show-path=.otf"], 0)
     },
     case(
         "program",
@@ -173,12 +195,12 @@ const CASES: &[Case] = &[
     ),
     case(
         "expand-depth",
-        &["--expand-path=tree/red//leaf;tree/blue//leaf;depth//leaf"],
+        &[paths!("--expand-path=tree/red//leaf", "tree/blue//leaf", "depth//leaf")],
         0,
     ),
     case(
         "expand-control",
-        &["--expand-path=tree/blue//;tree/blue/deep//leaf;tree/blue//absent"],
+        &[paths!("--expand-path=tree/blue//", "tree/blue/deep//leaf", "tree/blue//absent")],
         0,
     ),
     case(
@@ -188,7 +210,7 @@ const CASES: &[Case] = &[
     ),
     case(
         "duplicate-path",
-        &["--path=tree/red/leaf;tree/red/leaf", "--all", "sample.tex"],
+        &[paths!("--path=tree/red/leaf", "tree/red/leaf"), "--all", "sample.tex"],
         0,
     ),
     Case {
@@ -290,13 +312,13 @@ const CASES: &[Case] = &[
         2,
     ),
     Case {
-        env: &[("TEXMFVAR", "C:/cpse-var")],
+        env: &[("TEXMFVAR", var_dir!())],
         ..case(
             "extended-policy",
             &[
                 "--cnf-line=openout_any=p",
-                "--safe-out-name=C:/cpse-var/out.tex",
-                "--safe-extended-out-name=C:/cpse-var/out.tex",
+                concat!("--safe-out-name=", var_dir!(), "/out.tex"),
+                concat!("--safe-extended-out-name=", var_dir!(), "/out.tex"),
             ],
             1,
         )
@@ -485,10 +507,15 @@ fn compare(case: &Case, reference: &Run, rust: &Run) -> Option<String> {
             {
                 return Some("missing no-generation warning".into());
             }
+            let probe = if tool == "cpsewhich" {
+                "./index/sub;!!./locked;tree/red/leaf"
+            } else {
+                PROBE_PATH
+            };
             let phases = run
                 .stderr
                 .lines()
-                .filter(|line| line.contains(PROBE_PATH))
+                .filter(|line| line.contains(probe))
                 .filter_map(|line| {
                     let value = line.split_once("must_exist=")?.1.split_once(',')?.0;
                     match value {
@@ -554,9 +581,17 @@ fn next_report(parent: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-pub fn run(bin: &Path, report: Option<&Path>, filter: Option<&str>) -> Result<()> {
-    let reference = bin.join("kpsewhich.exe");
-    let rust = bin.join("cpsewhich.exe");
+pub fn run(
+    bin: &Path,
+    local: Option<&Path>,
+    report: Option<&Path>,
+    filter: Option<&str>,
+) -> Result<()> {
+    let reference = bin.join(format!("kpsewhich{}", env::consts::EXE_SUFFIX));
+    let rust = match local {
+        Some(file) => std::path::absolute(file)?,
+        None => bin.join(format!("cpsewhich{}", env::consts::EXE_SUFFIX)),
+    };
     if !rust.is_file() {
         return Err(format!("missing {}", rust.display()).into());
     }
@@ -591,7 +626,7 @@ pub fn run(bin: &Path, report: Option<&Path>, filter: Option<&str>) -> Result<()
         );
         serde_json::to_writer(
             &mut log,
-            &serde_json::json!({"case":case,"bin":bin,"kpsewhich":kpse,"cpsewhich":cpse,"mismatch":mismatch}),
+            &serde_json::json!({"case":case,"bin":bin,"rust_exe":rust,"kpsewhich":kpse,"cpsewhich":cpse,"mismatch":mismatch}),
         )?;
         writeln!(log)?;
     }

@@ -1,7 +1,6 @@
-#![cfg(all(windows, target_arch = "x86_64"))]
-
 use std::process::Command;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn tex_live_root() -> std::ffi::OsString {
     std::env::var_os("CPATHSEA_TEST_TEXLIVE")
         .expect("set CPATHSEA_TEST_TEXLIVE to the TeX Live 2026 root")
@@ -17,6 +16,7 @@ fn rejects_zero_iterations() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("--iterations"));
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires the local TeX Live 2026 x64 DLL and MSVCR100"]
 fn tex_live_2026() {
@@ -48,6 +48,7 @@ fn tex_live_2026() {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires the local TeX Live 2026 x64 DLL and MSVCR100"]
 fn ls_r_records_every_line_without_overwriting() {

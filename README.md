@@ -111,7 +111,7 @@ cpsewhich --help-formats
 
 `--mktex` 保留磁盘回退并给出警告，不启动外部生成工具；`--no-mktex` 关闭该回退。`--debug` 接收数字位掩码，诊断写入标准错误。`--version` 显示实际的 `cpsewhich` 版本。`--help-formats` 还列出 WOFF。
 
-运行 CLI 集成测试：`cargo test -p cpsewhich`。本机 Windows TeX Live 2026 差分测试：`cargo test --release -p cpsewhich --test cli -- --ignored`。
+运行 CLI 集成测试：`cargo test -p cpsewhich`。这些测试自建临时文件树，不需要安装 TeX Live。与真实 `kpsewhich` 的对照统一在 `kpse-compare --cli` 中运行。
 
 ## 位图字体
 
@@ -134,20 +134,22 @@ cargo test --lib --test search --no-default-features --features fnnf
 cargo test --lib --test search --no-default-features --features parallel
 ```
 
-Windows TeX Live 2026 的差分及计时测试默认忽略。运行前将 `CPATHSEA_TEST_TEXLIVE` 设为本机安装根目录，路径仅供测试使用：
+真实安装的差分及计时测试默认忽略。将 `CPATHSEA_TEST_TEXLIVE` 设为完整 TeX Live 安装的根目录，路径仅供测试使用：
 
 ```powershell
 $env:CPATHSEA_TEST_TEXLIVE = 'B:\texlive\2026'
 cargo test --release --test search -- --ignored --nocapture --test-threads=1
-cargo test --release -p cpsewhich --test cli -- --ignored
-cargo test --release -p kpse-compare -- --include-ignored
 ```
 
-差分测试使用指定安装的 `bin/windows/kpsewhich.exe` 和同目录运行库。计时测试只测 Rust 侧，不做跨机器性能断言。
+```sh
+CPATHSEA_TEST_TEXLIVE=/usr/local/texlive cargo test --release --test search -- --ignored --nocapture --test-threads=1
+```
+
+库级对照只启动指定安装的 `kpsewhich`，不直接加载动态库。Windows 使用 `bin/windows/kpsewhich.exe`，Unix 使用 `bin/<平台>/kpsewhich`；若存在多个候选平台目录则报错，不按目录枚举顺序猜测。对照覆盖展开、各格式的搜索路径、有序查询和已有位图字体。库的路径列表使用 `;`，对照时将 Unix 参考程序的列表分隔符 `:` 转为 `;`。计时测试只测 Rust 侧，不做跨机器性能断言。
 
 ## 直接对比 Rust 库与 TeX Live DLL
 
-`kpse-compare` 是独立的 Windows x64 测试包，不参与默认构建。默认模式及 `--ls-r` 使用 `libloading` 加载指定安装的 `kpathsealibw64.dll`，不运行 `kpsewhich.exe`。只使用可信的、采用 MSVCR100 分配器的 TeX Live x64 安装（本机已验证 2025、2026），安装路径须为 ASCII。`kpsewhich.exe` 的路径用作 DLL 初始化时的 `argv[0]`。
+`kpse-compare` 是独立的测试包，不参与默认构建。只有 Windows x64 支持默认模式及 `--ls-r`，两者使用 `libloading` 加载指定安装的 `kpathsealibw64.dll`，不运行 `kpsewhich.exe`。只使用可信的、采用 MSVCR100 分配器的 TeX Live x64 安装（本机已验证 2025、2026），安装路径须为 ASCII。`kpsewhich.exe` 的路径用作 DLL 初始化时的 `argv[0]`。设置 `CPATHSEA_TEST_TEXLIVE` 后，可用 `cargo test --release -p kpse-compare -- --include-ignored` 运行 DLL 集成测试。
 
 ```powershell
 cargo run --release -p kpse-compare -- --root B:\texlive\2026
@@ -171,14 +173,21 @@ cargo run --release -p kpse-compare -- --root B:\texlive\2026 --ls-r tests/ls-R-
 - `differences.jsonl`：首项或完整列表有任一不同的查询行，每行只记一次。
 - `summary.json`：配置路径、物理行分类、总体与分格式的命中和差异计数、四项累计查询耗时及整轮耗时。命中分类以首项为准，双方均未命中也会记录；整轮耗时包括读写，不包括初始化和预热。
 
-### 对照已安装的两个命令行程序
+### 跨平台对照命令行程序
 
 ```powershell
 cargo run --release -p kpse-compare -- --root B:\texlive\2026 --cli
 cargo run --release -p kpse-compare -- --root B:\texlive\2026 --cli --case index-subdir
 ```
 
-`--cli` 直接启动 `--root` 下 `bin/windows` 中的 `kpsewhich.exe` 和 `cpsewhich.exe`，将此目录放在子进程 `PATH` 首位，不依赖开发机默认版本。它不会构建或替换安装目录里的程序。两端使用相同工作目录、参数、环境覆盖和标准输入。每个场景每端只启动一次；`--cli` 一次运行所有用例（含边界测试），`--case` 仅用于单独复跑某个用例。每轮只写一份报告，默认放在 `target/cli/run-NNN/`，每次运行自动分配新编号。可用 `--report` 显式指定目录，不会覆盖已有报告。每份报告中，`fixture` 是可检查的微型文件树和完整索引，`cli.jsonl` 保存每组输入、两端退出码、标准输出、诊断、耗时和首个差异。发现差异后继续执行其余场景，最终返回非零。
+```sh
+cargo build --release -p cpsewhich
+cargo run --release -p kpse-compare -- --root /usr/local/texlive --cli --cpsewhich target/release/cpsewhich
+```
+
+`--cli` 只启动可执行文件，不加载 DLL。它在 `--root` 下按库级测试的规则定位 `kpsewhich`，将所在目录放在子进程 `PATH` 首位。默认使用同目录的 `cpsewhich`，也可用 `--cpsewhich FILE` 指定本地构建，无需写入安装目录。两端使用相同工作目录、参数、环境覆盖和标准输入。
+
+每个场景每端只启动一次；`--cli` 一次运行所有用例（含边界测试），`--case` 仅用于单独复跑某个用例。每轮只写一份报告，默认放在 `target/cli/run-NNN/`，每次运行自动分配新编号。可用 `--report` 显式指定目录，不会覆盖已有报告。每份报告中，`fixture` 是可检查的微型文件树和完整索引，`cli.jsonl` 保存每组输入、两端退出码、标准输出、诊断、耗时和首个差异。发现差异后继续执行其余场景，最终返回非零。
 
 用例依据 `kpathsea.pdf` 第 5.3、5.6 节及 `kpsewhich.c`。普通输出仅统一 CRLF/LF，保留空行、重复项、大小写和顺序；另核对参考程序的预期退出码，防止双方查找失败也算通过。诊断检查关键内容；帮助、版本按功能检查，`--help-formats` 对照共同格式的名称、后缀、变量与原始路径，单独检查 Rust 的 WOFF 扩展。`--mktex` 与 `--no-mktex` 配对，不调用生成工具。
 

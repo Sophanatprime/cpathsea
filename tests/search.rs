@@ -350,23 +350,25 @@ fn windows_format_hits_preserve_relative_components() {
     );
 }
 
-#[cfg(windows)]
 fn tex_live_root() -> PathBuf {
     std::env::var_os("CPATHSEA_TEST_TEXLIVE")
-        .expect("set CPATHSEA_TEST_TEXLIVE to the TeX Live 2026 root")
+        .expect("set CPATHSEA_TEST_TEXLIVE to the TeX Live installation root")
         .into()
 }
 
-#[cfg(windows)]
+fn kpsewhich() -> PathBuf {
+    cpathsea_test_support::tex_live_bin(&tex_live_root())
+        .unwrap()
+        .join(format!("kpsewhich{}", std::env::consts::EXE_SUFFIX))
+}
+
 #[test]
-#[ignore = "requires local Windows TeX Live 2026"]
-fn tex_live_2026() {
-    use std::process::Command;
+#[ignore = "requires a full TeX Live installation with kpsewhich"]
+fn native_tex_live() {
     let root = tex_live_root();
-    let bin = root.join("bin/windows");
-    assert!(bin.join("kpathsealibw64.dll").is_file());
+    let exe = kpsewhich();
     let reference = |args: &[&str]| {
-        let output = Command::new(bin.join("kpsewhich.exe"))
+        let output = std::process::Command::new(&exe)
             .args(args)
             .output()
             .unwrap();
@@ -394,21 +396,13 @@ fn tex_live_2026() {
         "$TEXMF/tex/{$progname,generic,latex,}//",
         "!!~/abc;{~,~/texmf}/foo",
     ] {
+        let input = if cfg!(windows) {
+            input.to_owned()
+        } else {
+            input.replace(';', ":")
+        };
         let expected = reference(&[&format!("-expand-braces={input}")]);
-        assert_eq!(brace_expand(&instances[0], input), expected[0]);
-    }
-    for (format, label) in [
-        (FileFormat::Cnf, "cnf"),
-        (FileFormat::TeX, "tex"),
-        (FileFormat::Tfm, "tfm"),
-        (FileFormat::OpenType, "otf"),
-        (FileFormat::Bib, "bib"),
-        (FileFormat::Lua, "lua"),
-    ] {
-        let expected = reference(&[&format!("-show-path={label}")]);
-        for instance in &instances {
-            assert_eq!(init_format(instance, format), expected[0], "{label}");
-        }
+        assert_path_list(&instances[0].brace_expand(&input), &expected[0], &input);
     }
     for (format, name) in [
         (FileFormat::TeX, "hyphen.cfg"),
@@ -417,7 +411,9 @@ fn tex_live_2026() {
         (FileFormat::TeX, "plain.tex"),
         (FileFormat::TeX, "article.cls"),
         (FileFormat::TeX, "color.sty"),
+        #[cfg(windows)]
         (FileFormat::TeX, "LiCeNsE"),
+        #[cfg(windows)]
         (FileFormat::TeX, "./sRC/TeX_fIlE.rS"),
         (FileFormat::TeX, "hyphen.tex"),
         (FileFormat::Tfm, "cmr10.tfm"),
@@ -446,10 +442,45 @@ fn tex_live_2026() {
     }
 }
 
-#[cfg(windows)]
+fn assert_path_list(actual: &str, reference: &str, label: &str) {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    assert_eq!(actual, reference.replace(separator, ";"), "{label}");
+}
+
 #[test]
-#[ignore = "local release-mode timing, requires Windows TeX Live 2026"]
-fn timing_2026() {
+#[ignore = "requires kpsewhich; starts one process per format"]
+fn native_format_paths() {
+    let exe = kpsewhich();
+    let tex = CPathSea::builder()
+        .tex_live(tex_live_root())
+        .program("kpsewhich")
+        .build()
+        .unwrap();
+    for &(format, name, _) in cpathsea::kpsewhich::FORMATS {
+        if format == FileFormat::Woff {
+            continue;
+        }
+        let output = std::process::Command::new(&exe)
+            .arg(format!("--show-path={name}"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected = String::from_utf8(output.stdout).unwrap();
+        assert_path_list(
+            tex.init_format(format),
+            expected.trim_end_matches(['\r', '\n']),
+            name,
+        );
+    }
+}
+
+#[test]
+#[ignore = "local release-mode timing, requires TeX Live"]
+fn timing_tex_live() {
     use std::{hint::black_box, time::Instant};
     let start = Instant::now();
     let instance = CPathSea::builder()
@@ -678,10 +709,10 @@ fn glyph_index_before_disk() {
     );
 }
 
-#[cfg(windows)]
 #[test]
-#[ignore = "requires local Windows TeX Live 2026"]
-fn glyph_tex_live_2026() {
+#[ignore = "requires kpsewhich with PK and GF support"]
+fn native_glyphs() {
+    let exe = kpsewhich();
     let tree = Tree::new("glyph-reference");
     for file in [
         "direct.600pk",
@@ -704,26 +735,26 @@ fn glyph_tex_live_2026() {
     for (name, format) in [
         ("direct", FileFormat::Pk),
         ("nested", FileFormat::Pk),
+        #[cfg(windows)]
         ("dos", FileFormat::Pk),
         ("approx", FileFormat::Pk),
         ("generic", FileFormat::Gf),
     ] {
-        let reference =
-            std::process::Command::new(tex_live_root().join("bin/windows/kpsewhich.exe"))
-                .env("PKFONTS", &root)
-                .env("GFFONTS", &root)
-                .args([
-                    "-no-mktex=pk",
-                    "-dpi=600",
-                    if format == FileFormat::Pk {
-                        "-format=pk"
-                    } else {
-                        "-format=gf"
-                    },
-                    name,
-                ])
-                .output()
-                .unwrap();
+        let reference = std::process::Command::new(&exe)
+            .env("PKFONTS", &root)
+            .env("GFFONTS", &root)
+            .args([
+                "-no-mktex=pk",
+                "-dpi=600",
+                if format == FileFormat::Pk {
+                    "-format=pk"
+                } else {
+                    "-format=gf"
+                },
+                name,
+            ])
+            .output()
+            .unwrap();
         assert!(
             reference.status.success(),
             "{name}: {}",

@@ -1,5 +1,5 @@
 [workspace]
-members = ["cpsewhich", "kpse-compare"]
+members = ["cpsewhich", "kpse-compare", "tests/support"]
 default-members = [".", "cpsewhich"]
 resolver = "2"
 
@@ -27,6 +27,7 @@ walkdir = "2"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+cpathsea-test-support = { path = "tests/support" }
 criterion = "0.8"
 memchr = "2"
 mimalloc = "0.1"

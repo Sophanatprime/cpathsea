@@ -153,111 +153,6 @@ fn path_filters_debug_and_flags() {
     );
 }
 
-#[cfg(windows)]
-#[test]
-#[ignore = "requires Windows TeX Live 2026"]
-fn tex_live_2026() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("CPATHSEA_TEST_TEXLIVE")
-            .expect("set CPATHSEA_TEST_TEXLIVE to the TeX Live 2026 root"),
-    );
-    let bin = root.join("bin/windows");
-    let safe_path = format!(
-        "--safe-extended-out-name={}/texmf-var/abc",
-        root.display().to_string().replace('\\', "/")
-    );
-    let reference = bin.join("kpsewhich.exe");
-    assert!(bin.join("kpathsealibw64.dll").is_file());
-    let mut paths = vec![bin.to_path_buf()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let path = std::env::join_paths(paths).unwrap();
-    let mut count = 0;
-    let mut compare = |args: &[&str], input: &str| {
-        let run = |exe: &std::path::Path| {
-            let mut command = Command::new(exe);
-            command
-                .env("PATH", &path)
-                .env_remove("TEXMFROOT")
-                .env_remove("TEXMFCNF");
-            result(invoke(command, args, input))
-        };
-        assert_eq!(run(std::path::Path::new(EXE)), run(&reference), "{args:?}");
-        count += 1;
-    };
-    for &(format, label, abbr) in cpathsea::kpsewhich::FORMATS {
-        if format == cpathsea::FileFormat::Woff {
-            continue;
-        }
-        compare(
-            &["--show-path", if abbr.is_empty() { label } else { abbr }],
-            "",
-        );
-    }
-    for args in [
-        &["--expand-path=./src;./tests//"][..],
-        &["--expand-path=.;src;src/;tests"],
-        &["--expand-var=$TEXMFROOT/$progname"],
-        &["--expand-braces={a,b}{A,B}"],
-        &["--var-value=engine"],
-        &["--var-value=HOME"],
-        &["--var-value=TEXMFCNF"],
-        &["--var-value=OSFONTDIR"],
-        &["--safe-in-name=../foo"],
-        &[
-            "--cnf-line=openin_any=p",
-            "--safe-in-name=../foo",
-            "--safe-extended-in-name=../foo",
-        ],
-        &["--safe-out-name=.hidden"],
-        &["--safe-out-name=a.so"],
-        &["--safe-out-name=../foo"],
-        &["--safe-out-name=foo.exe"],
-        &[&safe_path],
-        &["--interactive"],
-        &["--format=tex"],
-        &["--var-value=NONSENSE_XYZ"],
-        &["--var-value=SELFAUTOPARENT"],
-        &["--path=src", "main.rs", "absent"],
-        &["-all", "hyphen.cfg"],
-        &["--subdir=base", "article.cls"],
-        &["--cnf-line=F=12", "--cnf-line=X=$F xyz", "--var-value=X"],
-        &["--progname=latex", "--show-path=tex"],
-        &["--engine=pdftex", "--show-path=fmt"],
-        &["--var-value=progname", "--var-value=engine"],
-        &["--all", "texmf.cnf"],
-        &["--path=.", "Cargo.toml"],
-        &["---invalid"],
-        &["--format=tex", "--path=src", "foo"],
-        &["--mode=ljfour", "--show-path=pk"],
-        &["--var-brace-value=TEXMF"],
-        &["--show-path=otf"],
-        &["--show-path=ttf"],
-        &["--show-path=pfb"],
-        &["--expand-braces=;a;;b;"],
-        &["--expand-var=$$"],
-        &["--show-path=.tex"],
-        &["--casefold-search", "--var-value=texmf_casefold_search"],
-        &[
-            "--must-exist",
-            "plain.tex",
-            "not-a-cpse-file.tex",
-            "article.cls",
-        ],
-        &["--all", "cmr10.tfm"],
-        &["--all", "config.ps"],
-        &["--all", "fmtutil.cnf"],
-        &["--all", "lmroman10-regular.otf"],
-        &["--subdir=generic/config", "language.dat"],
-        &["--progname=latex", "article.cls"],
-        &["-D=720", "--var-value=MAKETEX_BASE_DPI"],
-        &["--no-mktex=pk", "--format=pk", "cpathsea-no-such-bitmap"],
-    ] {
-        compare(args, "");
-    }
-    compare(&["--expand-var=foo", "--interactive"], "plain.tex\nq\n");
-    eprintln!("{count} CLI comparisons passed");
-}
-
 #[test]
 fn configuration_outside_installation() {
     use std::{env, fs};
@@ -269,15 +164,13 @@ fn configuration_outside_installation() {
         let root = temp.join(tree);
         let bin = root.join("bin").join(platform);
         fs::create_dir_all(&bin).unwrap();
-        fs::write(
-            bin.join(if cfg!(windows) {
-                "kpsewhich.exe"
-            } else {
-                "kpsewhich"
-            }),
-            "",
-        )
-        .unwrap();
+        let program = bin.join(format!("kpsewhich{}", env::consts::EXE_SUFFIX));
+        fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         bins.push(bin);
         if tree == "broken" {
             continue;

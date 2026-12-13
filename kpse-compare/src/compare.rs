@@ -1,5 +1,4 @@
 use crate::dll;
-use clap::{arg, value_parser, Command};
 use cpathsea::{init_format, CPathSea, FileFormat};
 use std::{
     error::Error,
@@ -72,58 +71,10 @@ fn median(samples: &mut [Duration], iterations: u32) -> f64 {
     (low + high) * 500_000.0 / f64::from(iterations)
 }
 
-pub fn run() -> Result<()> {
-    let args = Command::new("kpse-compare")
-        .about("Compare the installed command-line tools or warm Rust and DLL lookups")
-        .arg(
-            arg!(--root <DIR> "Trusted TeX Live installation root")
-                .required(true)
-                .value_parser(value_parser!(PathBuf)),
-        )
-        .arg(
-            arg!(--iterations <N> "Lookups per sample")
-                .default_value("100")
-                .value_parser(value_parser!(u32).range(1..)),
-        )
-        .arg(
-            arg!(--rounds <N> "Alternating samples per implementation")
-                .default_value("5")
-                .value_parser(value_parser!(u32).range(1..=1000)),
-        )
-        .arg(
-            arg!(--cli "Compare installed kpsewhich.exe and cpsewhich.exe")
-                .group("report-mode")
-                .conflicts_with_all(["iterations", "rounds", "db-only", "parallel", "ls-r"]),
-        )
-        .arg(arg!(--case <NAME> "Run only the named CLI scenario instead of all cases").requires("cli"))
-        .arg(
-            arg!(--"ls-r" <FILE> "Compare every entry in an ls-R corpus")
-                .group("report-mode")
-                .value_parser(value_parser!(PathBuf))
-                .conflicts_with_all(["iterations", "rounds", "db-only"]),
-        )
-        .arg(
-            arg!(--report <DIR> "Report directory (CLI: target/cli; ls-R: target/kpse-compare; no overwriting)")
-                .value_parser(value_parser!(PathBuf))
-                .requires("report-mode"),
-        )
-        .arg(arg!(--"db-only" "Restrict TEXINPUTS to !!$TEXMFDIST/tex//"))
-        .arg(arg!(--parallel "Use ordered parallel search in cpathsea"))
-        .get_matches();
-    let root = std::path::absolute(args.get_one::<PathBuf>("root").unwrap())?;
-    let bin = root.join("bin/windows");
+pub fn run(args: &clap::ArgMatches, root: PathBuf) -> Result<()> {
+    let bin = cpathsea_test_support::tex_live_bin(&root)?;
     let exe = bin.join("kpsewhich.exe");
-    if !exe.is_file() {
-        return Err(format!("missing {}", exe.display()).into());
-    }
     let output = args.get_one::<PathBuf>("report").map(PathBuf::as_path);
-    if args.get_flag("cli") {
-        return crate::cli::run(
-            &bin,
-            output,
-            args.get_one::<String>("case").map(String::as_str),
-        );
-    }
     let exe = CString::new(
         exe.to_str()
             .filter(|text| text.is_ascii())
