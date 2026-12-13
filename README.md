@@ -25,7 +25,7 @@ fn main() -> std::io::Result<()> {
 - 用 `tex_live(root)` 指定安装根目录，或按优先级多次调用 `config_file(path)`。未指定时根据环境变量和 `PATH` 中的安装布局发现配置，不执行外部程序。`standalone()` 关闭自动发现与环境覆盖，`variable(name, value)` 设置实例变量。`search_root` 提供无格式配置时的递归搜索根目录。
 - `build()` 报告配置读取错误。`texmf.cnf`、`ls-R`、`aliases` 和 `texfonts.map` 使用 UTF-8；损坏的索引文件整体跳过，不影响被查找文件本身的二进制内容。
 - `find_paths(name, format, must_exist, all)` 返回 `PathBuf` 迭代器。`must_exist` 允许数据库未命中时再查磁盘，但不覆盖 `!!`。`all` 为 `false` 时仅取首项。`find_file` 和 `find_file_generic` 提供字符串形式。可用 `Arc` 共享实例；目录、数据库或映射变化后用 `reset_search(&mut self)` 清空搜索缓存。修改配置文件后重新构造实例。
-- 默认编入 `parallel` 和 `fnnf`。并行需显式调用 `parallel(true)`，关闭编译特性后始终串行。`fnnf` 用 NFKC 比较文件名，不用规范化后的名字替换磁盘上的路径。
+- 默认编入 `parallel`，并行需显式调用 `parallel(true)`，关闭编译特性后始终串行。库不做 Unicode 规范化，不主动将全角 `Ａ` 和半角 `A` 视为同名。大小写查找规则不变。
 
 ## 独立部署与配置选择
 
@@ -131,7 +131,11 @@ cargo bench --bench lookup -- --noplot --save-baseline before-opt
 cargo bench --bench lookup -- --noplot --baseline before-opt
 ```
 
-`cold` 分开测构建实例、已构建实例首次加载索引、已构建实例首次查找 `plain.tex`（包含按需加载索引），不清空操作系统缓存。`serial` 和 `parallel` 使用已预热的实例，分别测首项、补后缀、未命中、`must_exist` 重试、全部结果和显式路径查找。全量查询逐项消费，不收集成数组。`batch` 每轮依次查找 16 个不同文件，耗时为整批时间，吞吐量按文件数计算。未编入 `parallel` 时只测串行。运行前需确保安装中包含样本文件及至少两个 `color.sty` 命中。
+`find_path/distinct` 每轮新建实例并预载 `ls-R`，计时区间内依次查询 16 个不同文件，每个文件只查一次，包含首次格式初始化和目录展开。耗时为整批时间，吞吐量按文件数计算。可用 `cargo bench --bench lookup -- distinct --noplot` 单独运行。
+
+`cold` 分开测构建实例、已构建实例首次加载索引、已构建实例首次查找 `plain.tex`（包含按需加载索引），不清空操作系统缓存。其他单项微基准使用已预热的实例重复测首项、补后缀、未命中、`must_exist` 重试、全部结果和显式路径查找。全量查询逐项消费，不收集成数组。未编入 `parallel` 时只测串行。运行前需确保安装中包含样本文件及至少两个 `color.sty` 命中。
+
+磁盘查找会复用同一实例中已完整遍历的 `//` 目录列表（包括空列表），提前停止不会留下不完整的列表。增删子目录后调用 `reset_search()` 刷新。文件命中、未命中及 Windows 长文件名还原结果均不缓存。
 
 大型索引不随仓库分发。要运行大索引基准，可将完整 TeX Live 2026 安装的 `texmf-dist/ls-R` 复制到 `tests/ls-R-large`；缺少该文件时会跳过此基准。
 
@@ -140,8 +144,6 @@ cargo bench --bench lookup -- --noplot --baseline before-opt
 ```text
 cargo test --lib --test search
 cargo test --lib --test search --no-default-features
-cargo test --lib --test search --no-default-features --features fnnf
-cargo test --lib --test search --no-default-features --features parallel
 ```
 
 真实安装的差分及计时测试默认忽略。将 `CPATHSEA_TEST_TEXLIVE` 设为完整 TeX Live 安装的根目录，路径仅供测试使用：

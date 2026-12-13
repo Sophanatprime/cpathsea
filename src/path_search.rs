@@ -256,7 +256,7 @@ fn readable(file: PathBuf, fold: bool) -> Option<PathBuf> {
     if file.is_file() {
         return Some(file);
     }
-    if !fold && !cfg!(feature = "fnnf") {
+    if !fold {
         return None;
     }
     let parent = file.parent()?;
@@ -265,24 +265,11 @@ fn readable(file: PathBuf, fold: bool) -> Option<PathBuf> {
     } else {
         parent
     };
-    let resolved;
-    let parent = if !parent.is_dir() {
-        resolved = crate::filename::resolve_directory(parent.to_owned())?;
-        let candidate = resolved.join(file.file_name()?);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        resolved.as_path()
-    } else {
-        parent
-    };
-    let requested = file.file_name()?.to_str()?;
-    let ascii_only = !fold && requested.is_ascii();
-    let wanted = key(requested, fold || cfg!(windows));
+    let wanted = key(file.file_name()?.to_str()?, true);
     std::fs::read_dir(parent).ok()?.flatten().find_map(|entry| {
         let name = entry.file_name();
         let actual = name.to_str()?;
-        if (ascii_only && actual.is_ascii()) || key(actual, fold || cfg!(windows)) != wanted {
+        if key(actual, true) != wanted {
             return None;
         }
         let path = entry.path();

@@ -24,54 +24,11 @@ along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
 pub(crate) fn key(value: &str, fold: bool) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
-    let value = Cow::Borrowed(value);
-    #[cfg(feature = "fnnf")]
-    let value = if value.is_ascii() {
-        value
-    } else {
-        use unicode_normalization::UnicodeNormalization;
-        Cow::Owned(value.nfkc().collect::<String>())
-    };
     if fold && value.chars().any(char::is_uppercase) {
         Cow::Owned(value.to_lowercase())
     } else {
-        value
+        Cow::Borrowed(value)
     }
-}
-
-pub(crate) fn resolve_directory(path: std::path::PathBuf) -> Option<std::path::PathBuf> {
-    use std::path::{Component, Path, PathBuf};
-    if path.is_dir() {
-        return Some(path);
-    }
-    if !cfg!(feature = "fnnf") {
-        return None;
-    }
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        let Component::Normal(name) = component else {
-            resolved.push(component);
-            continue;
-        };
-        let direct = resolved.join(name);
-        if direct.is_dir() {
-            resolved = direct;
-            continue;
-        }
-        let dir = if resolved.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            resolved.as_path()
-        };
-        let wanted = key(name.to_str()?, cfg!(windows));
-        let actual = std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
-            let actual = entry.file_name();
-            (key(actual.to_str()?, cfg!(windows)) == wanted && entry.path().is_dir())
-                .then_some(actual)
-        })?;
-        resolved.push(actual);
-    }
-    resolved.is_dir().then_some(resolved)
 }
 
 #[cfg(windows)]

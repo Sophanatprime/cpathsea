@@ -141,12 +141,20 @@ fn lookup(criterion: &mut Criterion) {
             })
         });
         group.throughput(Throughput::Elements(BATCH.len() as u64));
-        group.bench_function("find_path/batch", |bencher| {
-            bencher.iter(|| {
-                for name in black_box(&BATCH) {
-                    black_box(tex.find_path(name, TeX, false));
-                }
-            })
+        group.bench_function("find_path/distinct", |bencher| {
+            bencher.iter_batched_ref(
+                || {
+                    let fresh = instance(parallel);
+                    fresh.path_db();
+                    fresh
+                },
+                |fresh| {
+                    for name in black_box(&BATCH) {
+                        black_box(fresh.find_path(name, TeX, false));
+                    }
+                },
+                BatchSize::PerIteration,
+            )
         });
         group.finish();
     }

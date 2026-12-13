@@ -22,7 +22,10 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use crate::types::*;
 use parking_lot::RwLock;
@@ -71,6 +74,7 @@ pub struct CPathSea {
 
     pub(crate) program_name: String,
     directories: RwLock<HashMap<String, Option<PathBuf>>>,
+    recursive_dirs: RwLock<HashMap<String, Arc<[PathBuf]>>>,
 }
 
 impl Default for CPathSea {
@@ -98,24 +102,50 @@ impl CPathSea {
             debug: DebugKinds::default(),
             program_name: String::new(),
             directories: RwLock::default(),
+            recursive_dirs: RwLock::default(),
         }
     }
 
     /// Iterate over existing directories matched by one expanded path element.
     /// `//` descends recursively; pass neither a path list nor a leading `!!`.
-    pub fn element_dirs(&self, element: &str) -> impl Iterator<Item = PathBuf> + Send {
+    /// Completed directory expansions are reused until [`Self::reset_search`].
+    /// Stopping a recursive traversal early never publishes a partial list.
+    pub fn element_dirs(&self, element: &str) -> impl Iterator<Item = PathBuf> + Send + '_ {
         if element.contains("//") {
-            return either::Either::Left(crate::elt_dirs::element_dirs(self, element));
+            return either::Either::Left(self.recursive_element_dirs(element));
         }
         let cached = self.directories.read().get(element).cloned();
         let directory = cached.unwrap_or_else(|| {
-            let dir = crate::filename::resolve_directory(element.into());
+            let dir = std::path::Path::new(element)
+                .is_dir()
+                .then(|| PathBuf::from(element));
             self.directories
                 .write()
                 .insert(element.to_owned(), dir.clone());
             dir
         });
         either::Either::Right(directory.into_iter())
+    }
+
+    fn recursive_element_dirs(&self, element: &str) -> impl Iterator<Item = PathBuf> + Send + '_ {
+        if let Some(dirs) = self.recursive_dirs.read().get(element).cloned() {
+            return either::Either::Left((0..dirs.len()).map(move |index| dirs[index].clone()));
+        }
+        let mut walk = crate::elt_dirs::element_dirs(self, element);
+        let mut pending = Some((element.to_owned(), Vec::new()));
+        either::Either::Right(std::iter::from_fn(move || {
+            let (_, dirs) = pending.as_mut()?;
+            if let Some(dir) = walk.next() {
+                dirs.push(dir.clone());
+                return Some(dir);
+            }
+            let (key, dirs) = pending.take()?;
+            self.recursive_dirs
+                .write()
+                .entry(key)
+                .or_insert_with(|| dirs.into());
+            None
+        }))
     }
 
     /// Start a fallible configuration with automatic discovery and sequential lookup.
@@ -159,6 +189,7 @@ impl CPathSea {
     /// This does not reload configuration files or the process environment.
     pub fn reset_search(&mut self) {
         self.directories.get_mut().clear();
+        self.recursive_dirs.get_mut().clear();
         self.db.take();
         self.font_map.take();
         for path in &mut self.paths {

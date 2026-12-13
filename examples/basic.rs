@@ -82,4 +82,16 @@ fn main() {
         println!("BRACE: {} => {}", path, cpse.brace_expand(*path));
         println!("PATH: {} => {}", path, cpse.path_expand(path.to_string()));
     }
+
+    let timer = std::time::Instant::now();
+    let cpse = resolve_tex_environment()
+        .unwrap()
+        .program("kpsewhich")
+        .build()
+        .unwrap();
+    let _ = cpse.find_file("article.cls", FileFormat::TeX, false);
+    println!("builder takes: {} ms", timer.elapsed().as_millis());
+    let timer = std::time::Instant::now();
+    let _ = cpse.find_file("article.cls", FileFormat::TeX, true);
+    println!("finder takes: {} us", timer.elapsed().as_micros());
 }

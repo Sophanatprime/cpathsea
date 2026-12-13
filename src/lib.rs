@@ -50,8 +50,8 @@ along with this library; if not, see <http://www.gnu.org/licenses/>. */
 //! ```
 //!
 //! `parallel` enables optional ordered parallel lookup (opt in per instance via
-//! [`Builder::parallel`]); `fnnf` enables NFKC filename matching. Both features
-//! are compiled by default. Neither changes the spelling of files on disk.
+//! [`Builder::parallel`]) and is compiled by default. Unicode filenames are
+//! passed to the filesystem without Unicode normalization.
 
 #![warn(missing_docs)]
 

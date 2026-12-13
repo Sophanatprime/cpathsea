@@ -20,7 +20,6 @@ log = "0.4"
 parking_lot = "0.12.5"
 rayon = { version = "1", optional = true }
 same-file = "1"
-unicode-normalization = { version = "0.1", optional = true }
 walkdir = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -33,8 +32,7 @@ memchr = "2"
 mimalloc = "0.1"
 
 [features]
-default = ["fnnf", "parallel"]
-fnnf = ["dep:unicode-normalization"]
+default = ["parallel"]
 parallel = ["dep:rayon"]
 
 [[bench]]

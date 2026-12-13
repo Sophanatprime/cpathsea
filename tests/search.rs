@@ -300,12 +300,7 @@ fn disk_woff_and_unicode() {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(
-            instance
-                .find_paths("A", FileFormat::Woff, true, false)
-                .next(),
-            cfg!(feature = "fnnf").then(|| expected[0].clone())
-        );
+        assert!(instance.find_path("A", FileFormat::Woff, true).is_none());
     }
 }
 
@@ -577,20 +572,25 @@ fn stale_index_and_disk_fallback() {
 }
 
 #[test]
-fn directory_normalization_preserves_spelling() {
+fn unicode_directory_and_index_names_remain_distinct() {
     let tree = Tree::new("directory");
-    tree.write("Ｆonts/Test.woff", "");
+    tree.write("Ｆonts/Ａ.woff", "");
+    tree.write("ls-R", "./:\nＦonts\nls-R\n./Ｆonts:\nＡ.woff\n");
     let instance = CPathSea::builder()
         .standalone()
-        .variable("WOFFFONTS", format!("{}/Fonts", tree.text()))
+        .search_root(&tree.0)
         .build()
         .unwrap();
-    assert_eq!(
-        instance
-            .find_paths("Test", FileFormat::Woff, true, false)
-            .next(),
-        cfg!(feature = "fnnf").then(|| tree.0.join("Ｆonts/Test.woff"))
-    );
+    for prefix in ["", "!!"] {
+        let exact = format!("{prefix}{}/Ｆonts", tree.text());
+        let ascii = format!("{prefix}{}/Fonts", tree.text());
+        assert_eq!(
+            instance.path_search(&exact, "Ａ.woff", true),
+            Some(tree.0.join("Ｆonts/Ａ.woff"))
+        );
+        assert!(instance.path_search(&exact, "A.woff", true).is_none());
+        assert!(instance.path_search(&ascii, "Ａ.woff", true).is_none());
+    }
 }
 
 #[test]
@@ -801,6 +801,73 @@ fn search_stops_at_the_requested_item() {
         assert!(search.next().unwrap().ends_with("/one/sample.tex"));
         fs::remove_file(tree.0.join("one/sample.tex")).unwrap();
     }
+}
+
+#[test]
+fn recursive_expansion_is_lazy_and_never_caches_files() {
+    let tree = Tree::new("recursive-expansion");
+    tree.write("base/first.tex", "");
+    tree.write("base/sub/first.tex", "");
+    let path = format!("{}/base//", tree.text());
+    for parallel in [false, true] {
+        let mut tex = CPathSea::builder()
+            .standalone()
+            .parallel(parallel)
+            .build()
+            .unwrap();
+        assert_eq!(
+            tex.path_search(&path, "first.tex", false),
+            Some(tree.0.join("base/first.tex"))
+        );
+        for _ in 0..2 {
+            assert!(tex.all_path_search(&path, "first.tex").eq([
+                tree.0.join("base/first.tex"),
+                tree.0.join("base/sub/first.tex"),
+            ]));
+        }
+        assert!(tex.path_search(&path, "new.tex", false).is_none());
+        tree.write("base/sub/new.tex", "");
+        assert_eq!(
+            tex.path_search(&path, "new.tex", false),
+            Some(tree.0.join("base/sub/new.tex"))
+        );
+        fs::remove_file(tree.0.join("base/sub/new.tex")).unwrap();
+        assert!(tex.path_search(&path, "new.tex", false).is_none());
+        let absent = format!("{}/missing/{parallel}//", tree.text());
+        assert!(tex.element_dirs(&absent).next().is_none());
+        tree.write(&format!("missing/{parallel}/added.tex"), "");
+        assert!(tex.element_dirs(&absent).next().is_none());
+        tex.reset_search();
+        assert!(tex.path_search(&absent, "added.tex", false).is_some());
+    }
+}
+
+#[test]
+fn concurrent_recursive_search_keeps_element_order() {
+    let tree = Tree::new("recursive-order");
+    tree.write("first/sub/doc.tex", "");
+    tree.write("second/sub/doc.tex", "");
+    let path = format!("{0}/none//;{0}/second//;{0}/first//", tree.text());
+    let expected = [
+        tree.0.join("second/sub/doc.tex"),
+        tree.0.join("first/sub/doc.tex"),
+    ];
+    let tex = CPathSea::builder()
+        .standalone()
+        .parallel(true)
+        .build()
+        .unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..3 {
+                    assert!(tex
+                        .all_path_search(&path, "doc.tex")
+                        .eq(expected.iter().cloned()));
+                }
+            });
+        }
+    });
 }
 
 #[test]

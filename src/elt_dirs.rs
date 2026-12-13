@@ -43,9 +43,9 @@ pub(crate) fn element_dirs(_cpse: &CPathSea, elt: &str) -> impl Iterator<Item = 
 }
 
 fn descend(root: PathBuf, rest: Option<&str>) -> Box<dyn Iterator<Item = PathBuf> + Send> {
-    let Some(root) = crate::filename::resolve_directory(root) else {
+    if !root.is_dir() {
         return Box::new(std::iter::empty());
-    };
+    }
     let Some(rest) = rest else {
         return Box::new(std::iter::once(root));
     };
