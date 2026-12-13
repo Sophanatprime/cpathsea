@@ -1,0 +1,12 @@
+[package]
+name = "cpsewhich"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "LGPL-2.1-or-later"
+
+[dependencies]
+cpathsea = { path = ".." }
+clap = "4.5"
+env_logger = "0.11"
+log = "0.4"

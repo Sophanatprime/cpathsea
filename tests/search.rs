@@ -1,0 +1,838 @@
+use cpathsea::{expand::brace_expand, tex_file::init_format, CPathSea, FileFormat};
+use std::{fs, path::PathBuf};
+
+struct Tree(PathBuf);
+impl Tree {
+    fn new(tag: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("cpathsea-{tag}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+    fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+        let file = self.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, contents).unwrap();
+    }
+    fn text(&self) -> String {
+        self.0.to_str().unwrap().replace('\\', "/")
+    }
+}
+impl Drop for Tree {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn ordered_expansion() {
+    let instance = CPathSea::builder()
+        .standalone()
+        .variable("TREE", "{a,b}")
+        .variable("LIST", "$TREE/{1,{2,3}}")
+        .build()
+        .unwrap();
+    assert_eq!(
+        brace_expand(&instance, "$LIST;d/{,e}"),
+        "a/1;b/1;a/2;b/2;a/3;b/3;d/;d/e"
+    );
+    assert_eq!(
+        brace_expand(&instance, "目录/{甲,乙}/{一,二}"),
+        "目录/甲/一;目录/乙/一;目录/甲/二;目录/乙/二"
+    );
+}
+
+#[test]
+fn isolated_configuration() {
+    let tree = Tree::new("config");
+    tree.write("a.cnf", "TEXINPUTS = first\nTEXINPUTS.special = X:/test\n");
+    tree.write("b.cnf", "TEXINPUTS = second\n");
+    tree.write("bad.cnf", b"TEXINPUTS = valid\n\xff");
+    let builder = || {
+        CPathSea::builder()
+            .standalone()
+            .config_file(tree.0.join("a.cnf"))
+            .config_file(tree.0.join("b.cnf"))
+    };
+    let first = builder()
+        .variable("TEXINPUTS", "before;;after")
+        .build()
+        .unwrap();
+    assert_eq!(init_format(&first, FileFormat::TeX), "before;first;after");
+    #[cfg(windows)]
+    assert_eq!(
+        init_format(
+            &builder().program("special").build().unwrap(),
+            FileFormat::TeX
+        ),
+        "X:/test"
+    );
+    assert_eq!(
+        builder()
+            .config_file(tree.0.join("bad.cnf"))
+            .build()
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn database_order_aliases_and_recursion() {
+    let tree = Tree::new("database");
+    for dir in ["z/tex", "a/tex", "a/skip"] {
+        tree.write(&format!("{dir}/doc.tex"), "");
+    }
+    tree.write(
+        "ls-R",
+        "./z/tex:\ndoc.tex\n./a/tex:\ndoc.tex\n./a/skip:\ndoc.tex\n",
+    );
+    tree.write("aliases", "doc.tex alias.tex\n");
+    tree.write("z/tex/fresh.tex", "");
+    let root = tree.text();
+    for parallel in [false, true] {
+        let instance = CPathSea::builder()
+            .standalone()
+            .parallel(parallel)
+            .search_root(&tree.0)
+            .variable("TEXINPUTS", format!("!!{root}//tex;!!{root}/z//"))
+            .build()
+            .unwrap();
+        let expected = [tree.0.join("z/tex/doc.tex"), tree.0.join("a/tex/doc.tex")];
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    assert_eq!(
+                        instance
+                            .find_paths("doc", FileFormat::TeX, true, true)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    assert_eq!(
+                        instance
+                            .find_paths("alias.tex", FileFormat::TeX, true, false)
+                            .next(),
+                        Some(expected[0].clone())
+                    );
+                    assert!(instance
+                        .find_file("fresh.tex", FileFormat::TeX, true)
+                        .is_none());
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn disk_woff_and_unicode() {
+    let tree = Tree::new("woff");
+    for file in [
+        "字体/Ａ.woff2",
+        "字体/Ａ.woff",
+        ".hidden/Ａ.woff",
+        "other/Ａ.woff2",
+    ] {
+        tree.write(file, "");
+    }
+    let root = tree.text();
+    for parallel in [false, true] {
+        let instance = CPathSea::builder()
+            .standalone()
+            .parallel(parallel)
+            .variable("WOFFFONTS", format!("{root}//字体;{root}/other"))
+            .build()
+            .unwrap();
+        let expected = [
+            tree.0.join("字体/Ａ.woff2"),
+            tree.0.join("字体/Ａ.woff"),
+            tree.0.join("other/Ａ.woff2"),
+        ];
+        assert_eq!(
+            instance
+                .find_paths("Ａ", FileFormat::Woff, true, true)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            instance
+                .find_paths("A", FileFormat::Woff, true, false)
+                .next(),
+            cfg!(feature = "fnnf").then(|| expected[0].clone())
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_format_hits_use_current_disk_spelling() {
+    let root = std::env::current_dir().unwrap().join("target");
+    fs::create_dir_all(&root).unwrap();
+    let root = root.join(format!("cpathsea-long-name-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let tree = Tree(root);
+    tree.write("目录/First/Doc.tex", "");
+    tree.write("目录/Next/DOC.TEX", "");
+    let path = format!("{0}/目录/first;{0}/目录/NEXT", tree.text());
+    let instance = CPathSea::builder()
+        .standalone()
+        .variable("TEXINPUTS", &path)
+        .build()
+        .unwrap();
+    let find = || {
+        instance
+            .find_file("doc.tex", FileFormat::TeX, true)
+            .unwrap()
+    };
+    let first = find();
+    assert!(first.ends_with("/目录/First/Doc.tex"), "{first:?}");
+    let mut all = instance.find_file_generic("doc.tex", FileFormat::TeX, true, true);
+    assert!(all.next().unwrap().ends_with("/目录/First/Doc.tex"));
+    assert!(all.next().unwrap().ends_with("/目录/Next/DOC.TEX"));
+    assert!(all.next().is_none());
+
+    let mut raw =
+        cpathsea::path_search::search_expanded_path(&instance, &path, "doc.tex", true, true);
+    assert!(raw.next().unwrap().ends_with("/目录/first/doc.tex"));
+    assert!(raw.next().unwrap().ends_with("/目录/NEXT/doc.tex"));
+
+    let dir = tree.0.join("目录/First");
+    fs::rename(dir.join("Doc.tex"), dir.join("dOC.tex")).unwrap();
+    fs::rename(&dir, tree.0.join("目录/FIRST")).unwrap();
+    assert!(find().ends_with("/目录/FIRST/dOC.tex"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_format_hits_preserve_relative_components() {
+    let instance = CPathSea::builder().standalone().build().unwrap();
+    assert_eq!(
+        instance
+            .find_file("./sRC/../sRc/./TeX_FiLe.Rs", FileFormat::TeX, false)
+            .as_deref(),
+        Some("./src/../src/./tex_file.rs")
+    );
+}
+
+#[cfg(windows)]
+fn tex_live_root() -> PathBuf {
+    std::env::var_os("CPATHSEA_TEST_TEXLIVE")
+        .expect("set CPATHSEA_TEST_TEXLIVE to the TeX Live 2026 root")
+        .into()
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires local Windows TeX Live 2026"]
+fn tex_live_2026() {
+    use std::process::Command;
+    let root = tex_live_root();
+    let bin = root.join("bin/windows");
+    assert!(bin.join("kpathsealibw64.dll").is_file());
+    let reference = |args: &[&str]| {
+        let output = Command::new(bin.join("kpsewhich.exe"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let instances = [false, true].map(|parallel| {
+        CPathSea::builder()
+            .tex_live(&root)
+            .program("kpsewhich")
+            .parallel(parallel)
+            .build()
+            .unwrap()
+    });
+    for input in [
+        "a,b;{a,b}{c,d};a{b,c{d,e}}{1,2};${unknown}foo",
+        "$TEXMF/tex/{$progname,generic,latex,}//",
+        "!!~/abc;{~,~/texmf}/foo",
+    ] {
+        let expected = reference(&[&format!("-expand-braces={input}")]);
+        assert_eq!(brace_expand(&instances[0], input), expected[0]);
+    }
+    for (format, label) in [
+        (FileFormat::Cnf, "cnf"),
+        (FileFormat::TeX, "tex"),
+        (FileFormat::Tfm, "tfm"),
+        (FileFormat::OpenType, "otf"),
+        (FileFormat::Bib, "bib"),
+        (FileFormat::Lua, "lua"),
+    ] {
+        let expected = reference(&[&format!("-show-path={label}")]);
+        for instance in &instances {
+            assert_eq!(init_format(instance, format), expected[0], "{label}");
+        }
+    }
+    for (format, name) in [
+        (FileFormat::TeX, "hyphen.cfg"),
+        (FileFormat::TeX, "language.dat"),
+        (FileFormat::TeX, "README"),
+        (FileFormat::TeX, "plain.tex"),
+        (FileFormat::TeX, "article.cls"),
+        (FileFormat::TeX, "color.sty"),
+        (FileFormat::TeX, "LiCeNsE"),
+        (FileFormat::TeX, "./sRC/TeX_fIlE.rS"),
+        (FileFormat::TeX, "hyphen.tex"),
+        (FileFormat::Tfm, "cmr10.tfm"),
+        (FileFormat::OpenType, "lmroman10-regular.otf"),
+        (FileFormat::Cnf, "texmf.cnf"),
+    ] {
+        let expected = if format == FileFormat::TeX {
+            reference(&["-all", "-format=tex", name])
+        } else {
+            reference(&["-all", name])
+        };
+        for instance in &instances {
+            assert_eq!(
+                instance
+                    .find_file_generic(name, format, false, true)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{name}"
+            );
+            assert_eq!(
+                instance.find_file(name, format, false).as_ref(),
+                expected.first(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "local release-mode timing, requires Windows TeX Live 2026"]
+fn timing_2026() {
+    use std::{hint::black_box, time::Instant};
+    let start = Instant::now();
+    let instance = CPathSea::builder()
+        .tex_live(tex_live_root())
+        .program("kpsewhich")
+        .build()
+        .unwrap();
+    assert!(instance
+        .find_file("plain.tex", FileFormat::TeX, false)
+        .is_some());
+    eprintln!(
+        "first query including initialization: {:?}",
+        start.elapsed()
+    );
+    for name in ["plain.tex", "article.cls", "cpathsea-no-such-file.tex"] {
+        let start = Instant::now();
+        for _ in 0..200 {
+            black_box(instance.find_file(name, FileFormat::TeX, false));
+        }
+        eprintln!("{name}: {:?}", start.elapsed() / 200);
+    }
+}
+
+#[test]
+fn mapped_font_names() {
+    let tree = Tree::new("fontmap");
+    tree.write("texfonts.map", "include extras.map\nsecond alias\n");
+    tree.write(
+        "extras.map",
+        "include texfonts.map\nfirst alias % ignored\n",
+    );
+    tree.write("first.tfm", "");
+    tree.write("second.tfm", "");
+    let instance = CPathSea::builder()
+        .standalone()
+        .search_root(&tree.0)
+        .build()
+        .unwrap();
+    assert_eq!(
+        instance
+            .find_paths("alias", FileFormat::Tfm, false, true)
+            .collect::<Vec<_>>(),
+        [tree.0.join("first.tfm"), tree.0.join("second.tfm")]
+    );
+}
+
+#[test]
+fn file_policy_and_instance_overrides() {
+    use cpathsea::{cnf::cnf_line_env_program_name, security::FileSecurity};
+    let mut instance = CPathSea::builder()
+        .standalone()
+        .variable("TEXINPUTS", "before")
+        .build()
+        .unwrap();
+    assert!(instance.out_name_ok("work/result.log"));
+    assert!(!instance.out_name_ok("../result.log"));
+    assert!(instance.in_name_ok("../result.tex"));
+    assert_eq!(init_format(&instance, FileFormat::TeX), "before");
+    cnf_line_env_program_name(&mut instance, "TEXINPUTS=after");
+    assert_eq!(init_format(&instance, FileFormat::TeX), "after");
+}
+
+#[test]
+fn stale_index_and_disk_fallback() {
+    let tree = Tree::new("stale");
+    tree.write("ls-R", "./:\nknown.tex\n");
+    tree.write("fresh.tex", "");
+    let mut instance = CPathSea::builder()
+        .standalone()
+        .search_root(&tree.0)
+        .build()
+        .unwrap();
+    assert!(instance
+        .find_file("fresh.tex", FileFormat::TeX, false)
+        .is_none());
+    assert!(instance
+        .find_file("fresh.tex", FileFormat::TeX, true)
+        .is_some());
+    tree.write("ls-R", "./:\nknown.tex\nfresh.tex\n");
+    instance.reset_search();
+    assert!(instance
+        .find_file("fresh.tex", FileFormat::TeX, false)
+        .is_some());
+}
+
+#[test]
+fn directory_normalization_preserves_spelling() {
+    let tree = Tree::new("directory");
+    tree.write("Ｆonts/Test.woff", "");
+    let instance = CPathSea::builder()
+        .standalone()
+        .variable("WOFFFONTS", format!("{}/Fonts", tree.text()))
+        .build()
+        .unwrap();
+    assert_eq!(
+        instance
+            .find_paths("Test", FileFormat::Woff, true, false)
+            .next(),
+        cfg!(feature = "fnnf").then(|| tree.0.join("Ｆonts/Test.woff"))
+    );
+}
+
+#[test]
+fn invalid_database_is_not_partially_indexed() {
+    let tree = Tree::new("invalid");
+    tree.write("ls-R", b"./:\nknown.tex\n\xff\n");
+    let instance = CPathSea::builder()
+        .standalone()
+        .search_root(&tree.0)
+        .build()
+        .unwrap();
+    assert!(instance.path_db().is_empty());
+}
+
+#[test]
+fn glyph_priority_and_tolerance() {
+    use cpathsea::{tex_glyph::bitmap_tolerance, GlyphSource};
+    let tree = Tree::new("glyph");
+    for file in [
+        "first/dpi600/sample.pk",
+        "second/sample.600pk",
+        "first/sample.600gf",
+        "first/exact.598pk",
+        "first/exact.600gf",
+        "first/approx.598gf",
+        "first/approx.599pk",
+        "first/dpi601/中文.pk",
+    ] {
+        tree.write(file, "");
+    }
+    assert!(bitmap_tolerance(598, 600));
+    assert!(!bitmap_tolerance(597, 600));
+    for parallel in [false, true] {
+        let cpse = CPathSea::builder()
+            .standalone()
+            .parallel(parallel)
+            .variable("GLYPHFONTS", format!("{}/{{first,second}}", tree.text()))
+            .build()
+            .unwrap();
+        let glyph = cpse
+            .find_glyph("sample", 600, FileFormat::AnyGlyph)
+            .unwrap();
+        assert_eq!(glyph.path, tree.0.join("second/sample.600pk"));
+        assert_eq!(glyph.format, FileFormat::Pk);
+        assert_eq!(glyph.source, GlyphSource::Normal);
+        assert_eq!(
+            cpse.find_gf("sample", 600).unwrap().path,
+            tree.0.join("first/sample.600gf")
+        );
+        assert_eq!(
+            cpse.find_glyph("exact", 600, FileFormat::AnyGlyph)
+                .unwrap()
+                .format,
+            FileFormat::Gf
+        );
+        assert_eq!(
+            cpse.find_glyph("approx", 600, FileFormat::AnyGlyph)
+                .unwrap()
+                .dpi,
+            598
+        );
+        assert_eq!(cpse.find_pk("中文", 600).unwrap().dpi, 601);
+        assert!(cpse.find_pk("missing", 600).is_none());
+    }
+}
+
+#[test]
+fn glyph_map_and_fallback() {
+    use cpathsea::GlyphSource;
+    let tree = Tree::new("fallback");
+    tree.write("texfonts.map", "real alias\n");
+    for file in [
+        "real.600pk",
+        "real.300pk",
+        "last.300pk",
+        "both.300pk",
+        "both.500pk",
+    ] {
+        tree.write(file, "");
+    }
+    let cpse = CPathSea::builder()
+        .program("reader")
+        .standalone()
+        .search_root(&tree.0)
+        .fallback_font("last")
+        .fallback_resolutions([200, 300])
+        .variable("TEXSIZES", "100")
+        .variable("READERSIZES", "300;500")
+        .build()
+        .unwrap();
+    let mapped = cpse.find_pk("alias", 600).unwrap();
+    assert_eq!(mapped.name, "real");
+    assert_eq!(mapped.source, GlyphSource::Alias);
+    let fallback = cpse.find_pk("alias", 320).unwrap();
+    assert_eq!(fallback.dpi, 300);
+    assert_eq!(fallback.source, GlyphSource::FallbackResolution);
+    assert_eq!(cpse.find_pk("both", 400).unwrap().dpi, 300);
+    assert_eq!(cpse.find_pk("both", 490).unwrap().dpi, 500);
+    let last = cpse.find_pk("missing", 600).unwrap();
+    assert_eq!(last.name, "last");
+    assert_eq!(last.dpi, 300);
+    assert_eq!(last.source, GlyphSource::FallbackFont);
+}
+
+#[test]
+fn glyph_index_before_disk() {
+    let tree = Tree::new("glyph-index");
+    tree.write("ls-R", "./mode/dpi600:\nindexed.pk\n");
+    tree.write("mode/indexed.600pk", "");
+    tree.write("mode/dpi600/indexed.pk", "");
+    tree.write("mode/fresh.600pk", "");
+    let cpse = CPathSea::builder()
+        .standalone()
+        .search_root(&tree.0)
+        .bitmap_mode("mode")
+        .variable("PKFONTS", format!("{}/$MAKETEX_MODE//", tree.text()))
+        .build()
+        .unwrap();
+    assert_eq!(
+        cpse.find_pk("indexed", 600).unwrap().path,
+        tree.0.join("mode/dpi600/indexed.pk")
+    );
+    assert_eq!(
+        cpse.find_pk("fresh", 600).unwrap().path,
+        tree.0.join("mode/fresh.600pk")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires local Windows TeX Live 2026"]
+fn glyph_tex_live_2026() {
+    let tree = Tree::new("glyph-reference");
+    for file in [
+        "direct.600pk",
+        "dpi600/direct.pk",
+        "dpi600/nested.pk",
+        "600/dos.pk",
+        "approx.598pk",
+        "approx.599pk",
+        "generic.600gf",
+    ] {
+        tree.write(file, "");
+    }
+    let root = tree.text();
+    let instance = CPathSea::builder()
+        .standalone()
+        .variable("PKFONTS", &root)
+        .variable("GFFONTS", &root)
+        .build()
+        .unwrap();
+    for (name, format) in [
+        ("direct", FileFormat::Pk),
+        ("nested", FileFormat::Pk),
+        ("dos", FileFormat::Pk),
+        ("approx", FileFormat::Pk),
+        ("generic", FileFormat::Gf),
+    ] {
+        let reference =
+            std::process::Command::new(tex_live_root().join("bin/windows/kpsewhich.exe"))
+                .env("PKFONTS", &root)
+                .env("GFFONTS", &root)
+                .args([
+                    "-no-mktex=pk",
+                    "-dpi=600",
+                    if format == FileFormat::Pk {
+                        "-format=pk"
+                    } else {
+                        "-format=gf"
+                    },
+                    name,
+                ])
+                .output()
+                .unwrap();
+        assert!(
+            reference.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&reference.stderr)
+        );
+        let expected = String::from_utf8(reference.stdout).unwrap();
+        let actual = instance.find_glyph(name, 600, format).unwrap();
+        assert_eq!(actual.path, PathBuf::from(expected.trim_end()), "{name}");
+    }
+}
+
+#[test]
+fn search_stops_at_the_requested_item() {
+    let tree = Tree::new("lazy");
+    tree.write("ls-R", "./one:\nsample.tex\n./two:\nsample.tex\n");
+    for parallel in [false, true] {
+        let instance = CPathSea::builder()
+            .standalone()
+            .search_root(&tree.0)
+            .parallel(parallel)
+            .build()
+            .unwrap();
+        let mut paths = instance.find_paths("sample", FileFormat::TeX, true, true);
+        tree.write("one/sample.tex", "");
+        tree.write("two/sample.tex", "");
+        assert_eq!(paths.next(), Some(tree.0.join("one/sample.tex")));
+        fs::remove_file(tree.0.join("two/sample.tex")).unwrap();
+        assert_eq!(paths.next(), None);
+        let first = tree.text() + "/one/sample.tex";
+        let names = std::iter::once(first.as_str()).chain(std::iter::once_with(|| -> &str {
+            panic!("read past first absolute hit")
+        }));
+        let mut search = cpathsea::PathSearcher::new(&instance, ".", names, true);
+        assert!(search.next().unwrap().ends_with("/one/sample.tex"));
+        fs::remove_file(tree.0.join("one/sample.tex")).unwrap();
+    }
+}
+
+#[test]
+fn lazy_disk_and_explicit_path() {
+    let tree = Tree::new("lazy-disk");
+    tree.write("first/doc.tex", "");
+    let path = format!("{}/first;{}/later//", tree.text(), tree.text());
+    let instance = CPathSea::builder()
+        .standalone()
+        .variable("TEXINPUTS", &path)
+        .build()
+        .unwrap();
+    let mut files = instance.find_paths("doc", FileFormat::TeX, true, true);
+    let mut cli =
+        cpathsea::path_search::search_expanded_path(&instance, &path, "doc.tex", true, true);
+    assert_eq!(files.next(), Some(tree.0.join("first/doc.tex")));
+    assert!(cli.next().unwrap().ends_with("/first/doc.tex"));
+    tree.write("later/child/doc.tex", "");
+    assert_eq!(files.next(), Some(tree.0.join("later/child/doc.tex")));
+    assert!(cli.next().unwrap().ends_with("/later/child/doc.tex"));
+    assert_eq!(
+        instance.path_search(&path, "doc.tex", true),
+        Some(tree.0.join("first/doc.tex"))
+    );
+    assert_eq!(instance.all_path_search(&path, "doc.tex").count(), 2);
+    assert_eq!(
+        instance
+            .path_search_list(&path, ["missing", "doc.tex"], true, false)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn configuration_and_public_queries() {
+    let tree = Tree::new("public");
+    tree.write("texmf-dist/web2c/texmf.cnf", "TEXMFROOT = $SELFAUTOPARENT\nTEXINPUTS = $TEXMFROOT/inputs\nTEXINPUTS.alt = $TEXMFROOT/other\n");
+    tree.write("inputs/foo.extra", "abc");
+    let file = tree.0.join("texmf-dist/web2c/texmf.cnf");
+    let mut instance = CPathSea::builder()
+        .standalone()
+        .variable("TEXMFCNF", file.to_str().unwrap())
+        .build()
+        .unwrap();
+    assert_eq!(instance.config_files(), &[file]);
+    assert_eq!(
+        cpathsea::var_value(&instance, "SELFAUTOPARENT").unwrap(),
+        tree.text()
+    );
+    instance.set_suffixes(FileFormat::TeX, false, [".extra"]);
+    assert_eq!(
+        instance
+            .open_file("foo", FileFormat::TeX)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .len(),
+        3
+    );
+    instance.reset_program_name("alt");
+    assert_eq!(
+        init_format(&instance, FileFormat::TeX),
+        tree.text() + "/other"
+    );
+    assert_eq!(
+        cpathsea::init_format_return_varlist(&instance, FileFormat::Pk),
+        "PKFONTS TEXPKS GLYPHFONTS TEXFONTS"
+    );
+    instance.set_variable("TEX_HUSH", "special;lostchars");
+    assert!(instance.tex_hush("special"));
+    assert!(!instance.tex_hush("specials"));
+    instance.set_variable("DEMOFONTS", "custom");
+    instance.init_prog("DEMO", 600, Some("ljfour"), None);
+    assert_eq!(init_format(&instance, FileFormat::Tfm), "custom");
+    instance.set_variable("TEXMFVAR", tree.text());
+    let output = tree.text() + "/test.log";
+    assert!(!instance.out_name_ok_silent(&output));
+    assert!(instance.out_name_ok_silent_extended(&output));
+    assert_eq!(cpathsea::magstep_fix(719, 600), 720);
+    assert_eq!(cpathsea::magstep_fix(501, 600), 500);
+}
+
+#[test]
+fn order_across_parallel_windows() {
+    use std::fmt::Write;
+    let tree = Tree::new("windows");
+    let mut path = String::new();
+    let mut index = String::new();
+    let hits = [64, 65, 67, 133];
+    for number in 0..135 {
+        write!(path, "!!{}/{number};", tree.text()).unwrap();
+        if hits.contains(&number) {
+            tree.write(&format!("{number}/doc.tex"), "");
+            writeln!(index, "./{number}:\ndoc.tex").unwrap();
+        }
+    }
+    tree.write("ls-R", index);
+    let expected = hits.map(|number| tree.0.join(format!("{number}/doc.tex")));
+    for parallel in [false, true] {
+        let instance = CPathSea::builder()
+            .standalone()
+            .parallel(parallel)
+            .search_root(&tree.0)
+            .variable("TEXINPUTS", &path)
+            .build()
+            .unwrap();
+        assert_eq!(
+            instance
+                .find_path("doc.tex", FileFormat::TeX, false)
+                .as_ref(),
+            expected.first()
+        );
+        assert!(instance
+            .find_paths("doc.tex", FileFormat::TeX, false, true)
+            .eq(expected.iter().cloned()));
+    }
+}
+
+#[test]
+fn first_cnf_file_controls_configuration_search() {
+    let tree = Tree::new("first-config");
+    let first = tree.0.join("配置/texmf.cnf");
+    tree.write("配置/texmf.cnf", "DIR = extra\nTEXMFCNF = wrong\nTEXMFCNF.demo = .;{$DIR,other};extra/texmf.cnf\nORDER = first\n");
+    tree.write(
+        "配置/extra/texmf.cnf",
+        "ORDER = second\nSECOND = extra\nTEXMFCNF.demo = wrong\n",
+    );
+    tree.write("配置/other/texmf.cnf", "SECOND = other\nTHIRD = yes\n");
+    tree.write("配置/wrong/texmf.cnf", "WRONG = yes\n");
+    let tex = CPathSea::builder()
+        .standalone()
+        .program("demo")
+        .first_cnf_file(&first)
+        .build()
+        .unwrap();
+    assert_eq!(
+        tex.config_files(),
+        &[
+            first.clone(),
+            tree.0.join("配置/extra/texmf.cnf"),
+            tree.0.join("配置/other/texmf.cnf")
+        ]
+    );
+    for (key, expected) in [("ORDER", "first"), ("SECOND", "extra"), ("THIRD", "yes")] {
+        assert_eq!(cpathsea::var_value(&tex, key).as_deref(), Some(expected));
+    }
+    assert_eq!(cpathsea::var_value(&tex, "WRONG"), None);
+    let other = CPathSea::from_first_cnf_file(&first).unwrap();
+    assert_eq!(
+        other.config_files(),
+        &[first, tree.0.join("配置/wrong/texmf.cnf")]
+    );
+    assert_eq!(other.cnf_hash().get("WRONG").unwrap(), "yes");
+}
+
+#[test]
+fn first_cnf_can_select_an_installation() {
+    let tree = Tree::new("bootstrap-root");
+    tree.write("texmf.cnf", "TEXMFROOT = selected\n");
+    tree.write("selected/texmf.cnf", "ORDER = local\n");
+    tree.write(
+        "selected/texmf-dist/web2c/texmf.cnf",
+        "TEXMFROOT = $SELFAUTOPARENT\nTEXINPUTS = $TEXMFROOT/tex//\nORDER = dist\n",
+    );
+    tree.write("selected/tex/sub/test.tex", "");
+    let first = tree.0.join("texmf.cnf");
+    let build = || {
+        CPathSea::builder()
+            .standalone()
+            .first_cnf_file(&first)
+            .build()
+            .unwrap()
+    };
+    let tex = build();
+    assert_eq!(tex.config_files().len(), 3);
+    assert_eq!(tex.cnf_hash().get("ORDER").unwrap(), "local");
+    assert_eq!(
+        tex.find_path("test.tex", FileFormat::TeX, true),
+        Some(tree.0.join("selected/tex/sub/test.tex"))
+    );
+    tree.write("texmf.cnf", "TEXMFCNF = selected/texmf-dist/web2c\n");
+    let tex = build();
+    assert_eq!(tex.config_files().len(), 2);
+    assert_eq!(tex.cnf_hash().get("ORDER").unwrap(), "dist");
+    assert_eq!(
+        tex.find_path("test.tex", FileFormat::TeX, true),
+        Some(tree.0.join("selected/tex/sub/test.tex"))
+    );
+}
+
+#[test]
+fn first_cnf_errors_do_not_fall_back() {
+    use std::io::ErrorKind;
+    let tree = Tree::new("bootstrap-errors");
+    let file = tree.0.join("texmf.cnf");
+    let builder = || CPathSea::builder().first_cnf_file(&file);
+    assert_eq!(builder().build().err().unwrap().kind(), ErrorKind::NotFound);
+    assert_eq!(
+        builder().config_file(&file).build().err().unwrap().kind(),
+        ErrorKind::InvalidInput
+    );
+    tree.write("texmf.cnf", b"\xff");
+    assert_eq!(
+        builder().build().err().unwrap().kind(),
+        ErrorKind::InvalidData
+    );
+    tree.write("texmf.cnf", "TEXMFCNF = more\n");
+    tree.write("more/texmf.cnf", b"\xff");
+    assert_eq!(
+        builder().build().err().unwrap().kind(),
+        ErrorKind::InvalidData
+    );
+}

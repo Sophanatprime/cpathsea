@@ -1,0 +1,8 @@
+/target/
+/.vscode/
+/AGENTS.md
+
+/kpathsea/
+/tests/aliases-*
+/tests/ls-R-*
+/kpse-compare/RESULTS.md

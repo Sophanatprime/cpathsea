@@ -1,0 +1,642 @@
+/* path_search.rs: path search.
+
+This file is a Rust rewrite of the https://tug.org/kpathsea/.
+
+Copyright 2025-2026 Wenjian Chern.
+
+Original C implementation:
+  Copyright 1994, 1995, 1996, 1997, 2008, 2009, 2011, 2012, 2016,
+            2017, 2018, 2019 Karl Berry.
+  Copyright 1997-2005 Olaf Weber.
+
+This library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+This library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this library; if not, see <http://www.gnu.org/licenses/>. */
+
+use crate::filename::key;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+use std::path::{Path, PathBuf};
+
+use crate::cpathsea::PathIter;
+use either::Either;
+use std::borrow::Cow;
+
+use crate::is_dir_sep;
+use crate::is_env_sep as is_cpse_sep;
+use crate::types::*;
+use crate::CPathSea;
+
+pub fn is_absolute_p(path: &str, relative_ok: bool) -> bool {
+    let bytes = path.as_bytes();
+    let explicit_relative = relative_ok
+        && ((bytes.len() >= 2 && bytes[0] == b'.' && is_dir_sep(bytes[1]))
+            || (bytes.len() >= 3 && bytes.starts_with(b"..") && is_dir_sep(bytes[2])));
+    Path::new(path).has_root() || explicit_relative
+}
+
+#[derive(Clone)]
+pub(crate) struct PathComponents<'p> {
+    path: &'p str,
+    index: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PathComponent<'p> {
+    Root,
+    Sub,
+    Normal(&'p str),
+}
+
+impl<'p> PathComponents<'p> {
+    pub fn new(path: &str) -> PathComponents<'_> {
+        PathComponents { path, index: 0 }
+    }
+}
+
+impl<'p> Iterator for PathComponents<'p> {
+    type Item = PathComponent<'p>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.path.len() {
+            return None;
+        }
+        match self.path[self.index..].find(DIR_SEP) {
+            Some(idx) => {
+                if idx == 0 {
+                    self.index += idx + 1;
+                    while let Some(b) = self.path.as_bytes().get(self.index) {
+                        if *b == DIR_SEP as u8 {
+                            self.index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if self.index == 1 {
+                        Some(PathComponent::Root)
+                    } else {
+                        Some(PathComponent::Sub)
+                    }
+                } else {
+                    let old = self.index;
+                    self.index += idx;
+                    let res = &self.path[old..self.index];
+                    self.index += 1;
+                    Some(PathComponent::Normal(res))
+                }
+            }
+            None => {
+                let res = &self.path[self.index..];
+                self.index = self.path.len() + 1;
+                Some(PathComponent::Normal(res))
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PathElement<'p> {
+    path: &'p str,
+    index: usize,
+    pub allow_empty: bool,
+}
+
+impl PathElement<'_> {
+    pub fn new(path: &str, allow_empty: bool) -> PathElement<'_> {
+        PathElement {
+            path,
+            index: 0,
+            allow_empty,
+        }
+    }
+}
+
+impl<'p> Iterator for PathElement<'p> {
+    type Item = &'p str;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.path.is_empty() {
+            return None;
+        }
+
+        let mut start_pos = self.index;
+        if start_pos >= self.path.len() {
+            // if start == len && allow_empty, do nothing, else return None
+            if start_pos > self.path.len() || !self.allow_empty {
+                return None;
+            }
+        }
+
+        let path_bytes = self.path.as_bytes();
+        let mut brace_level = 0;
+        // TODO: allow " or \ to escape characters?,
+        // that is not allowed in kpathsea, though.
+        loop {
+            while self.index < path_bytes.len()
+                && !(brace_level <= 0 && is_cpse_sep(path_bytes[self.index]))
+            {
+                let byte = path_bytes[self.index];
+                if byte == b'{' {
+                    brace_level += 1;
+                } else if byte == b'}' {
+                    brace_level -= 1;
+                }
+                self.index += 1;
+            }
+
+            if !self.allow_empty && start_pos == self.index {
+                self.index += 1;
+                start_pos = self.index;
+                if start_pos >= self.path.len() {
+                    return None;
+                }
+            } else {
+                break;
+            }
+        }
+
+        // safety: start_pos <= self.index <= self.path.len()
+        let res = &self.path[start_pos..self.index];
+        self.index += 1;
+        Some(res)
+    }
+}
+
+pub struct PathSearcher<'cp, R, T: Iterator<Item = R>> {
+    pending: Option<(&'cp CPathSea, &'cp str, T, bool)>,
+    results: Option<PathIter<'cp>>,
+}
+
+impl<'cp, R, T: Iterator<Item = R>> PathSearcher<'cp, R, T> {
+    pub fn new(
+        cpse: &'cp CPathSea,
+        path: &'cp str,
+        filenames: impl IntoIterator<IntoIter = T, Item = R>,
+        must_exist: bool,
+    ) -> Self {
+        Self {
+            pending: Some((cpse, path, filenames.into_iter(), must_exist)),
+            results: None,
+        }
+    }
+}
+
+impl<'cp, R, T> Iterator for PathSearcher<'cp, R, T>
+where
+    R: AsRef<str> + Send + 'cp,
+    T: Iterator<Item = R> + Clone + Send + Sync + 'cp,
+{
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        if let Some((cpse, path, files, must_exist)) = self.pending.take() {
+            self.results = Some(PathIter::new(search(cpse, path, files, must_exist, true)));
+        }
+        self.results.as_mut()?.next()
+    }
+}
+
+pub fn output(path: &Path) -> Option<String> {
+    let mut text = crate::config::path_string(path).ok()?;
+    if cfg!(windows)
+        && text.as_bytes().get(1) == Some(&b':')
+        && text.as_bytes()[0].is_ascii_alphabetic()
+    {
+        text[..1].make_ascii_lowercase();
+    }
+    Some(text)
+}
+
+pub fn readable_file(file: impl AsRef<Path>) -> Option<PathBuf> {
+    let file = file.as_ref();
+    if file.is_file() && std::fs::File::open(file).is_ok() {
+        Some(file.to_owned())
+    } else {
+        None
+    }
+}
+
+fn readable(file: PathBuf, fold: bool) -> Option<PathBuf> {
+    if file.is_file() {
+        return Some(file);
+    }
+    if !fold && !cfg!(feature = "fnnf") {
+        return None;
+    }
+    let parent = file.parent()?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let resolved;
+    let parent = if !parent.is_dir() {
+        resolved = crate::filename::resolve_directory(parent.to_owned())?;
+        let candidate = resolved.join(file.file_name()?);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        resolved.as_path()
+    } else {
+        parent
+    };
+    let wanted = key(file.file_name()?.to_str()?, fold || cfg!(windows));
+    std::fs::read_dir(parent).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name();
+        let actual = name.to_str()?;
+        if !fold && actual.is_ascii() && file.file_name()?.to_str()?.is_ascii() {
+            return None;
+        }
+        (key(actual, fold || cfg!(windows)) == wanted && entry.path().is_file())
+            .then(|| entry.path())
+    })
+}
+
+pub(crate) fn or_else_empty<First, Second>(
+    first: First,
+    fallback: impl FnOnce() -> Second,
+) -> impl Iterator<Item = First::Item>
+where
+    First: Iterator,
+    Second: Iterator<Item = First::Item>,
+{
+    let mut first = first.peekable();
+    if first.peek().is_some() {
+        Either::Left(first)
+    } else {
+        Either::Right(fallback())
+    }
+}
+
+fn search_element<'a, Names, Name>(
+    cpse: &'a CPathSea,
+    element: Cow<'a, str>,
+    names: Names,
+    must_exist: bool,
+    casefold: bool,
+) -> Option<Box<dyn Iterator<Item = PathBuf> + Send + 'a>>
+where
+    Names: Iterator<Item = Name> + Clone + Send + 'a,
+    Name: AsRef<str> + Send + 'a,
+{
+    let db_only = element.starts_with("!!");
+    let elt = match element {
+        Cow::Borrowed(text) => Cow::Borrowed(text.strip_prefix("!!").unwrap_or(text)),
+        Cow::Owned(mut text) => {
+            if db_only {
+                text.drain(..2);
+            }
+            Cow::Owned(text)
+        }
+    };
+    let db = cpse.database();
+    let covered = db.covers(&elt);
+    if covered {
+        let pattern = elt.clone();
+        let mut indexed = names
+            .clone()
+            .flat_map(move |name| db.matches(pattern.clone(), name))
+            .peekable();
+        if indexed.peek().is_some() {
+            return Some(Box::new(indexed));
+        }
+    }
+    if db_only || elt.is_empty() || (covered && !must_exist) {
+        return None;
+    }
+    let disk = move |fold| {
+        let names = names.clone();
+        let elt = elt.clone();
+        cpse.element_dirs(&elt).flat_map(move |dir| {
+            if cpse.debug.contains(DebugKinds::EXPAND) {
+                log::debug!("directory for {elt}: {}", dir.display());
+            }
+            names.clone().filter_map(move |name| {
+                let file = dir.join(name.as_ref());
+                if cpse.debug.contains(DebugKinds::STAT) {
+                    log::debug!("testing {}", file.display());
+                }
+                readable(file, fold)
+            })
+        })
+    };
+    let mut direct = disk(false).peekable();
+    if direct.peek().is_some() {
+        return Some(Box::new(direct));
+    }
+    if casefold {
+        let mut folded = disk(true).peekable();
+        folded.peek()?;
+        return Some(Box::new(folded));
+    }
+    None
+}
+
+pub fn search_expanded_path<'a>(
+    cpse: &'a CPathSea,
+    expanded: &'a str,
+    name: &'a str,
+    must_exist: bool,
+    all: bool,
+) -> PathIter<'a> {
+    PathIter::new(
+        std::iter::once_with(move || {
+            let name = crate::expand::expand(cpse, name);
+            let casefold = !cfg!(windows) && crate::tex_file::flag(cpse, "texmf_casefold_search");
+            if is_absolute_p(&name, true) {
+                return Either::Left(readable(name.as_ref().into(), casefold).into_iter());
+            }
+            if cpse.debug.contains(DebugKinds::SEARCH) {
+                log::debug!("search {name} in {expanded}");
+            }
+            let results =
+                crate::expand::expanded_directories(cpse, expanded).flat_map(move |dir| {
+                    search_element(
+                        cpse,
+                        Cow::Owned(dir),
+                        std::iter::once(name.clone()),
+                        must_exist,
+                        casefold,
+                    )
+                    .into_iter()
+                    .flatten()
+                });
+            Either::Right(distinct(results, all))
+        })
+        .flatten(),
+    )
+}
+
+pub fn search_path<'a>(
+    cpse: &'a CPathSea,
+    path: &'a str,
+    name: &'a str,
+    must_exist: bool,
+    all: bool,
+) -> PathIter<'a> {
+    PathIter::new(
+        std::iter::once_with(move || {
+            let name = crate::expand::expand(cpse, name);
+            search(cpse, path, std::iter::once(name), must_exist, all)
+        })
+        .flatten(),
+    )
+}
+
+impl CPathSea {
+    /// Find the first match for a variable- and tilde-expanded name without adding suffixes.
+    /// Pass an already expanded path list. `must_exist` allows disk fallback except for `!!`.
+    pub fn path_search(&self, path: &str, name: &str, must_exist: bool) -> Option<PathBuf> {
+        let name = crate::expand::expand(self, name);
+        search(self, path, std::iter::once(name), must_exist, false).next()
+    }
+
+    /// Yield all distinct matches in path order with disk fallback enabled.
+    /// Like [`Self::path_search`], this takes an already expanded path list.
+    pub fn all_path_search<'a>(
+        &'a self,
+        path: &'a str,
+        name: &'a str,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
+        std::iter::once_with(move || {
+            search(
+                self,
+                path,
+                std::iter::once(crate::expand::expand(self, name)),
+                true,
+                true,
+            )
+        })
+        .flatten()
+    }
+
+    /// Search an expanded path for pre-expanded candidates, without adding suffixes.
+    /// Absolute and explicit relative names are tested first. Candidates must be
+    /// replayable for successive directories. `all` selects all distinct matches
+    /// instead of only the first; `must_exist` permits disk fallback except for `!!`.
+    pub fn path_search_list<'a, Name: AsRef<str> + Send + 'a>(
+        &'a self,
+        path: &'a str,
+        names: impl IntoIterator<Item = Name, IntoIter: Clone + Send + Sync + 'a>,
+        must_exist: bool,
+        all: bool,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
+        search(self, path, names.into_iter(), must_exist, all)
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn ordered<'a>(
+    mut elements: PathElement<'a>,
+    lookup: impl Fn(&'a str) -> Option<Box<dyn Iterator<Item = PathBuf> + Send + 'a>> + Sync + 'a,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let mut first = true;
+    std::iter::from_fn(move || loop {
+        if first {
+            first = false;
+            if let Some(matches) = lookup(elements.next()?) {
+                return Some(matches);
+            }
+        }
+        let mut batch = elements.clone();
+        let window: [Option<&str>; 64] = std::array::from_fn(|_| batch.next());
+        window[0]?;
+        let found = window
+            .into_par_iter()
+            .enumerate()
+            .find_map_first(|(index, elt)| Some((index, lookup(elt?)?)));
+        if let Some((index, matches)) = found {
+            elements.nth(index);
+            return Some(matches);
+        }
+        elements = batch;
+    })
+    .flatten()
+}
+
+pub(crate) fn search<'a, Names, Name>(
+    cpse: &'a CPathSea,
+    path: &'a str,
+    names: Names,
+    must_exist: bool,
+    all: bool,
+) -> impl Iterator<Item = PathBuf> + Send + 'a
+where
+    Names: Iterator<Item = Name> + Clone + Send + Sync + 'a,
+    Name: AsRef<str> + Send + 'a,
+{
+    std::iter::once_with(move || {
+        if cpse.debug.contains(DebugKinds::SEARCH) {
+            log::debug!("search in {path} (must_exist={must_exist}, all={all})");
+        }
+        let casefold = !cfg!(windows) && crate::tex_file::flag(cpse, "texmf_casefold_search");
+        let absolute = names.clone().filter_map(move |name| {
+            let name = name.as_ref();
+            if is_absolute_p(name, true) {
+                readable(name.into(), casefold)
+            } else {
+                None
+            }
+        });
+        let relative = std::iter::once_with(
+            move || -> Option<Box<dyn Iterator<Item = PathBuf> + Send + 'a>> {
+                let relative = names.filter(|name| !is_absolute_p(name.as_ref(), true));
+                relative.clone().next()?;
+                let lookup = move |element| {
+                    search_element(
+                        cpse,
+                        Cow::Borrowed(element),
+                        relative.clone(),
+                        must_exist,
+                        casefold,
+                    )
+                };
+                let elements = PathElement::new(path, false);
+                #[cfg(feature = "parallel")]
+                if cpse.parallel_enabled() {
+                    return Some(Box::new(ordered(elements, lookup)));
+                }
+                Some(Box::new(elements.filter_map(lookup).flatten()))
+            },
+        )
+        .flatten()
+        .flatten();
+        distinct(absolute.chain(relative), all)
+    })
+    .flatten()
+}
+
+fn distinct(results: impl Iterator<Item = PathBuf>, all: bool) -> impl Iterator<Item = PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    results
+        .take(if all { usize::MAX } else { 1 })
+        .filter(move |path| {
+            if !all {
+                return true;
+            }
+            #[cfg(windows)]
+            let key = output(path).map(|text| text.to_lowercase());
+            #[cfg(not(windows))]
+            let key = path.as_os_str().to_owned();
+            seen.insert(key)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn element() {
+        assert_eq!(PathElement::new("", true).next(), None);
+        assert_eq!(PathElement::new("", false).next(), None);
+
+        let mut ele = PathElement::new(r"abcd;ef{gh,\;};ij}};lk{mn};", true);
+        assert_eq!(ele.next(), Some(r"abcd"));
+        assert_eq!(ele.next(), Some(r"ef{gh,\;}"));
+        assert_eq!(ele.next(), Some(r"ij}}"));
+        assert_eq!(ele.next(), Some(r"lk{mn}"));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r"abcd;;lk{m;;n};", true);
+        assert_eq!(ele.next(), Some(r"abcd"));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r"lk{m;;n}"));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r";abcd;;lk;;", true);
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r"abcd"));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r"lk"));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r";", true);
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r";;;", true);
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), Some(r""));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r"abcd;ef{gh,\;};ij}};lk{mn};", false);
+        assert_eq!(ele.next(), Some(r"abcd"));
+        assert_eq!(ele.next(), Some(r"ef{gh,\;}"));
+        assert_eq!(ele.next(), Some(r"ij}}"));
+        assert_eq!(ele.next(), Some(r"lk{mn}"));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r"abcd;;lk{m;;n};", false);
+        assert_eq!(ele.next(), Some(r"abcd"));
+        assert_eq!(ele.next(), Some(r"lk{m;;n}"));
+        assert_eq!(ele.next(), None);
+
+        let mut ele = PathElement::new(r";abcd;;lk{mn};", false);
+        assert_eq!(ele.next(), Some(r"abcd"));
+        assert_eq!(ele.next(), Some(r"lk{mn}"));
+        assert_eq!(ele.next(), None);
+
+        assert_eq!(PathElement::new(r";", false).next(), None);
+        assert_eq!(PathElement::new(r";;;", false).next(), None);
+    }
+
+    #[test]
+    fn component() {
+        let p = r"/usr/texlive//l3kernel/";
+        let mut com = PathComponents::new(p);
+        assert_eq!(com.next(), Some(PathComponent::Root));
+        assert_eq!(com.next(), Some(PathComponent::Normal("usr")));
+        assert_eq!(com.next(), Some(PathComponent::Normal("texlive")));
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), Some(PathComponent::Normal("l3kernel")));
+        assert_eq!(com.next(), None);
+
+        let p = r"//latex/doc//";
+        let mut com = PathComponents::new(p);
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), Some(PathComponent::Normal("latex")));
+        assert_eq!(com.next(), Some(PathComponent::Normal("doc")));
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), None);
+
+        let p = r"//latex/doc///";
+        let mut com = PathComponents::new(p);
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), Some(PathComponent::Normal("latex")));
+        assert_eq!(com.next(), Some(PathComponent::Normal("doc")));
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), None);
+
+        assert_eq!(PathComponents::new("").next(), None);
+
+        let mut com = PathComponents::new("./");
+        assert_eq!(com.next(), Some(PathComponent::Normal(".")));
+        assert_eq!(com.next(), None);
+
+        let mut com = PathComponents::new("/");
+        assert_eq!(com.next(), Some(PathComponent::Root));
+        assert_eq!(com.next(), None);
+
+        let mut com = PathComponents::new("//");
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), None);
+
+        let mut com = PathComponents::new("///");
+        assert_eq!(com.next(), Some(PathComponent::Sub));
+        assert_eq!(com.next(), None);
+    }
+}
