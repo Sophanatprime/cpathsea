@@ -104,14 +104,19 @@ fn from_bin(dir: &Path) -> Option<PathBuf> {
     tree_root(root).or_else(|| root.join(CNF_NAME).is_file().then(|| root.to_owned()))
 }
 
-/// Return an isolated [`Builder`] for the first kpathsea-compatible tree on `PATH`.
+fn installation_from_bin(bin: &Path) -> Option<(PathBuf, PathBuf)> {
+    bin.to_str()?;
+    Some((from_bin(bin)?, bin.to_owned()))
+}
+
+/// Return an isolated [`Builder`] for the current executable's TeX tree or one on `PATH`.
 ///
-/// Each absolute directory is checked for `kpsewhich` and `tex` before moving
-/// to the next directory. A recognized `texmf.cnf` location is required; a
-/// binary or a bare file tree alone does not qualify. Returns `None` on a miss.
+/// Look for `kpsewhich` or `tex` beside the current executable first, then
+/// in each absolute `PATH` directory in order. A single executable suffices
+/// if its installation has a recognized `texmf.cnf` location. Returns `None`
+/// if no compatible installation is found.
 /// No program is run. [`Builder::build`] reads the configuration and reports
 /// I/O or UTF-8 errors. The builder ignores inherited variable overrides.
-/// Call again after changing `PATH` to select a different installation.
 ///
 /// ```no_run
 /// if let Some(builder) = cpathsea::resolve_tex_environment() {
@@ -121,7 +126,12 @@ fn from_bin(dir: &Path) -> Option<PathBuf> {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn resolve_tex_environment() -> Option<Builder> {
-    let (root, bin) = installation_on_path()?;
+    let (root, bin) = env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(installation_in_dir)
+        .or_else(installation_on_path)?;
     Some(Builder {
         resolved_bin: Some(bin),
         ..Builder::default().standalone().tex_live(root)
@@ -130,37 +140,35 @@ pub fn resolve_tex_environment() -> Option<Builder> {
 
 fn installation_on_path() -> Option<(PathBuf, PathBuf)> {
     let paths = env::var_os("PATH")?;
+    env::split_paths(&paths)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| installation_in_dir(&dir))
+}
+
+fn installation_in_dir(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let programs = if cfg!(windows) {
         ["kpsewhich.exe", "tex.exe"]
     } else {
         ["kpsewhich", "tex"]
     };
-    env::split_paths(&paths)
-        .filter(|dir| dir.is_absolute())
-        .find_map(|dir| {
-            programs.iter().find_map(|program| {
-                let exe = dir.join(program);
-                let metadata = exe.metadata().ok()?;
-                if !metadata.is_file() {
-                    return None;
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o111 == 0 {
-                        return None;
-                    }
-                }
-                let installation = |bin: &Path| {
-                    bin.to_str()?;
-                    Some((from_bin(bin)?, bin.to_owned()))
-                };
-                installation(&dir).or_else(|| {
-                    let target = std::fs::canonicalize(exe).ok()?;
-                    installation(target.parent()?)
-                })
-            })
+    programs.iter().find_map(|program| {
+        let exe = dir.join(program);
+        let metadata = exe.metadata().ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        installation_from_bin(dir).or_else(|| {
+            let target = std::fs::canonicalize(exe).ok()?;
+            installation_from_bin(target.parent()?)
         })
+    })
 }
 
 fn config_dir(entry: &str) -> &str {

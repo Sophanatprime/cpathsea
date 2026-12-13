@@ -25,16 +25,19 @@ impl Drop for Tree {
 
 #[test]
 fn resolve_tex_on_path() {
-    const EXPECTED: &str = "CPATHSEA_TEST_EXPECTED_ROOT";
+    const EXPECTED: &str = "CPATHSEA_TEST_EXPECTED_BIN";
     if let Some(expected) = std::env::var_os(EXPECTED) {
         let selected = cpathsea::resolve_tex_environment();
         if expected.is_empty() {
             assert!(selected.is_none());
             return;
         }
-        let root = PathBuf::from(expected);
-        let bin = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .find(|path| path.starts_with(&root))
+        let bin = PathBuf::from(expected);
+        let root = bin
+            .ancestors()
+            .find(|dir| dir.ends_with("bin"))
+            .unwrap()
+            .parent()
             .unwrap();
         let instance = selected.unwrap().program("latex").build().unwrap();
         let automatic = CPathSea::builder().program("latex").build().unwrap();
@@ -85,21 +88,15 @@ fn resolve_tex_on_path() {
     }
     tree.write("MiKTeX/miktex/config/miktex.ini", "");
     tree.write("MiKTeX/tex/plain/fixture.tex", "");
-    let check = |dirs: &[&PathBuf], expected: &str| {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
+    let exe = std::env::current_exe().unwrap();
+    let check = |program: &PathBuf, dirs: &[&PathBuf], expected: &PathBuf| {
+        let result = std::process::Command::new(program)
             .args(["--exact", "resolve_tex_on_path", "--nocapture"])
             .env("PATH", std::env::join_paths(dirs).unwrap())
             .env_remove("TEXMFROOT")
             .env_remove("TEXMFCNF")
             .env_remove("TEXINPUTS")
-            .env(
-                EXPECTED,
-                if expected.is_empty() {
-                    PathBuf::new()
-                } else {
-                    tree.0.join(expected)
-                },
-            )
+            .env(EXPECTED, expected)
             .output()
             .unwrap();
         assert!(
@@ -108,10 +105,23 @@ fn resolve_tex_on_path() {
             String::from_utf8_lossy(&result.stderr)
         );
     };
-    check(&[&unknown, &tiny, &live], "微型 TeX");
-    check(&[&live, &tiny], "live");
-    check(&[&mik, &live], "live");
-    check(&[&unknown, &mik], "");
+    check(&exe, &[&unknown, &tiny, &live], &tiny);
+    check(&exe, &[&live, &tiny], &live);
+    check(&exe, &[&mik, &live], &live);
+    check(&exe, &[&unknown, &mik], &PathBuf::new());
+    let no_tools = live.join("no-tools");
+    fs::create_dir(&no_tools).unwrap();
+    let local = no_tools.join(exe.file_name().unwrap());
+    fs::copy(&exe, &local).unwrap();
+    check(&local, &[], &PathBuf::new());
+    for (bin, expected) in [(&tiny, &tiny), (&live, &live), (&unknown, &live)] {
+        let local = bin.join(exe.file_name().unwrap());
+        fs::copy(&exe, &local).unwrap();
+        check(&local, &[&live, &tiny], expected);
+        if bin != &unknown {
+            check(&local, &[], expected);
+        }
+    }
 }
 
 #[test]

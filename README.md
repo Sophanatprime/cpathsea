@@ -29,7 +29,7 @@ fn main() -> std::io::Result<()> {
 
 ## 独立部署与配置选择
 
-只按当前进程的 `PATH` 选择安装时，使用 `resolve_tex_environment()`。它按目录顺序查找 `kpsewhich` 或 `tex`（Windows 下为 `.exe`），不会启动它们。前一个目录只有 `tex` 时也优先于后一个目录的 `kpsewhich`。没有可识别的安装时返回 `None`。更改 `PATH` 后重新调用即可，已有实例不受影响。
+`resolve_tex_environment()` 先在当前可执行文件的同一目录查找 `kpsewhich` 或 `tex`（Windows 下为 `.exe`）。找到任一个且能定位受支持的 `texmf.cnf` 布局，就直接选择该安装；否则按 `PATH` 目录顺序做相同检查。前一个目录只有 `tex` 时也优先于后一个目录的 `kpsewhich`。整个过程不会启动这些程序，没有可识别的安装时返回 `None`。
 
 ```rust
 if let Some(builder) = cpathsea::resolve_tex_environment() {
