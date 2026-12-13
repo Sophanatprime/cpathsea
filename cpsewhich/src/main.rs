@@ -140,6 +140,7 @@ fn run(args: ArgMatches) -> io::Result<u8> {
         })
         .init();
     let mut builder = CPathSea::builder()
+        .parallel(!args.get_flag("no-parallel"))
         .program(value("progname").unwrap_or("kpsewhich"))
         .debug(debug)
         .bitmap_mode(value("mode").unwrap_or("/"))

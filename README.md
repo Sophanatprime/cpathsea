@@ -99,6 +99,7 @@ cpsewhich --show-path=tex
 cargo build --release --bin cpsewhich
 cargo run --release --bin cpsewhich -- --help
 cpsewhich --all --subdir=base article.cls
+cpsewhich --no-parallel --all color.sty
 cpsewhich --progname=latex --show-path=tex
 cpsewhich --engine=pdftex --format=fmt pdflatex.fmt
 cpsewhich --path=./tex// --must-exist example.tex
@@ -106,6 +107,8 @@ cpsewhich --help-formats
 ```
 
 `clap` 只在二进制包中使用。支持 `--option=value`、`--option value`，并兼容 `-option=value`。默认按 `kpsewhich` 程序名展开配置。多版本环境可设置 `TEXMFROOT` 或将目标安装的二进制目录放在 `PATH` 首位。`--interactive` 在处理初始查询后继续读取标准输入，用 `q`、`quit` 或 EOF 结束。退出码为未找到的文件、未定义变量和未通过检查的文件名的数量，超过 255 时为 1。
+
+`cpsewhich` 默认并行构建大型 `ls-R` 索引，使用其独有选项 `--no-parallel` 可改为串行建库。两种模式都按相同顺序查找和输出。Rust 库仍默认串行建库。
 
 与 TeX Live 2026 一致，`--safe-in-name` 和 `--safe-extended-in-name` 仅检查参数非空，不以 `openin_any` 限制读取，不能用作访问控制。
 

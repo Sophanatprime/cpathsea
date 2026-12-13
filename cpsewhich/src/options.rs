@@ -23,6 +23,10 @@ const FLAGS: &[(&str, &str)] = &[
         "must-exist",
         "Search disk when the filename database misses",
     ),
+    (
+        "no-parallel",
+        "Build ls-R indexes serially (cpsewhich only)",
+    ),
 ];
 const VALUES: &[(&str, &str, &str)] = &[
     (

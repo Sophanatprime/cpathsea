@@ -107,6 +107,9 @@ fn option_validation_and_help() {
         let output = local(&[flag], "");
         assert!(output.status.success());
         assert!(!output.stdout.is_empty());
+        if flag == "--help" {
+            assert!(String::from_utf8_lossy(&output.stdout).contains("--no-parallel"));
+        }
     }
     assert_eq!(
         result(local(&["-D=720", "-var-value=MAKETEX_BASE_DPI"], "")),
@@ -116,6 +119,10 @@ fn option_validation_and_help() {
 
 #[test]
 fn path_filters_debug_and_flags() {
+    assert_eq!(
+        result(local(&["--no-parallel", "--path=src", "main.rs"], "")),
+        (0, "src/main.rs\n".into())
+    );
     let output = local(
         &[
             "--subdir=src/",
