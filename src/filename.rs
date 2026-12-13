@@ -32,7 +32,91 @@ pub(crate) fn key(value: &str, fold: bool) -> std::borrow::Cow<'_, str> {
 }
 
 #[cfg(windows)]
-pub(crate) fn long_path(path: std::path::PathBuf) -> std::path::PathBuf {
+pub(crate) fn long_path(
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+) -> std::path::PathBuf {
+    let file = file.or_else(|| open_for_spelling(&path));
+    if file.is_some_and(|file| confirmed_spelling(&path, &file)) {
+        path
+    } else {
+        component_path(path)
+    }
+}
+
+#[cfg(windows)]
+fn deep_drive_path(input: &[u8]) -> bool {
+    matches!(input, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        && input
+            .iter()
+            .filter(|&&byte| matches!(byte, b'/' | b'\\'))
+            .nth(3)
+            .is_some()
+}
+
+#[cfg(windows)]
+pub(crate) fn open_for_spelling(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    if !deep_drive_path(path.as_os_str().as_encoded_bytes()) {
+        return None;
+    }
+    std::fs::OpenOptions::new().access_mode(0).open(path).ok()
+}
+
+#[cfg(windows)]
+fn confirmed_spelling(path: &std::path::Path, file: &std::fs::File) -> bool {
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED,
+    };
+    let mut buffer = [0u16; 512];
+    // SAFETY: file owns the handle throughout the call; buffer holds the specified number of UTF-16 units.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if len < 7 || len >= buffer.len() || buffer[..4] != [92, 92, 63, 92] {
+        return false;
+    }
+    let drive = path.as_os_str().as_encoded_bytes()[0];
+    (buffer[4] == u16::from(drive.to_ascii_uppercase())
+        || buffer[4] == u16::from(drive.to_ascii_lowercase()))
+        && path
+            .as_os_str()
+            .encode_wide()
+            .skip(1)
+            .map(|unit| {
+                if unit == b'/' as u16 {
+                    b'\\' as u16
+                } else {
+                    unit
+                }
+            })
+            .eq(buffer[5..len].iter().copied())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn only_deep_drive_paths_use_handle_check() {
+    assert!(deep_drive_path(br"d:/texmf/tex/latex/base.cls"));
+    assert!(deep_drive_path(br"D:\texmf/tex\latex/base.cls"));
+    for path in [
+        r"D:\texmf\plain.tex",
+        r"D:texmf\tex\latex\base\article.cls",
+        r".\texmf\tex\latex\base\article.cls",
+        r"\\server\share\texmf\tex\latex\base\article.cls",
+        r"\\?\D:\texmf\tex\latex\base\article.cls",
+    ] {
+        assert!(!deep_drive_path(path.as_bytes()), "{path}");
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn component_path(path: std::path::PathBuf) -> std::path::PathBuf {
     use std::{
         ffi::OsString,
         os::windows::ffi::{OsStrExt, OsStringExt},

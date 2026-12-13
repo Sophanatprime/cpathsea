@@ -306,11 +306,49 @@ where
     }
 }
 
-type ElementHits<'a> =
-    Either<std::iter::Once<PathBuf>, Box<dyn Iterator<Item = PathBuf> + Send + 'a>>;
+struct Hit {
+    path: PathBuf,
+    #[cfg(windows)]
+    file: Option<std::fs::File>,
+}
+
+impl Hit {
+    fn plain(path: PathBuf) -> Self {
+        Self {
+            path,
+            #[cfg(windows)]
+            file: None,
+        }
+    }
+
+    fn indexed<const FORMAT: bool>(path: PathBuf) -> Option<Self> {
+        #[cfg(windows)]
+        if FORMAT {
+            if let Some(file) = crate::filename::open_for_spelling(&path) {
+                if let Ok(metadata) = file.metadata() {
+                    return metadata.is_file().then_some(Self {
+                        path,
+                        file: Some(file),
+                    });
+                }
+            }
+        }
+        path.is_file().then(|| Self::plain(path))
+    }
+
+    fn into_path<const FORMAT: bool>(self) -> PathBuf {
+        #[cfg(windows)]
+        if FORMAT {
+            return crate::filename::long_path(self.path, self.file);
+        }
+        self.path
+    }
+}
+
+type ElementHits<'a> = Either<std::iter::Once<Hit>, Box<dyn Iterator<Item = Hit> + Send + 'a>>;
 
 fn element_hits<'a>(
-    mut hits: impl Iterator<Item = PathBuf> + Send + 'a,
+    mut hits: impl Iterator<Item = Hit> + Send + 'a,
     all: bool,
 ) -> Option<ElementHits<'a>> {
     let first = std::iter::once(hits.next()?);
@@ -321,7 +359,7 @@ fn element_hits<'a>(
     })
 }
 
-fn search_element<'a, Names, Name>(
+fn search_element<'a, const FORMAT: bool, Names, Name>(
     cpse: &'a CPathSea,
     element: Cow<'a, str>,
     names: Names,
@@ -349,7 +387,8 @@ where
         let pattern = elt.clone();
         let indexed = names
             .clone()
-            .flat_map(move |name| db.matches(pattern.clone(), name));
+            .flat_map(move |name| db.candidates(pattern.clone(), name))
+            .filter_map(Hit::indexed::<FORMAT>);
         if let Some(hits) = element_hits(indexed, all) {
             return Some(hits);
         }
@@ -369,7 +408,7 @@ where
                 if cpse.debug.contains(DebugKinds::STAT) {
                     log::debug!("testing {}", file.display());
                 }
-                readable(file, fold)
+                readable(file, fold).map(Hit::plain)
             })
         })
     };
@@ -403,7 +442,7 @@ pub fn search_expanded_path<'a>(
             log::debug!("search {name} in {expanded}");
         }
         let results = crate::expand::expanded_directories(cpse, expanded).flat_map(move |dir| {
-            search_element(
+            search_element::<false, _, _>(
                 cpse,
                 Cow::Owned(dir),
                 std::iter::once(name.clone()),
@@ -414,7 +453,7 @@ pub fn search_expanded_path<'a>(
             .into_iter()
             .flatten()
         });
-        Either::Right(distinct(results, all))
+        Either::Right(distinct(results, all).map(|hit| hit.path))
     })
     .filter_map(into_output)
 }
@@ -485,7 +524,7 @@ impl CPathSea {
 fn ordered<'a>(
     mut elements: PathElement<'a>,
     lookup: impl Fn(&'a str) -> Option<ElementHits<'a>> + Sync + 'a,
-) -> impl Iterator<Item = PathBuf> + 'a {
+) -> impl Iterator<Item = Hit> + 'a {
     let mut first = true;
     std::iter::from_fn(move || loop {
         if first {
@@ -521,6 +560,20 @@ where
     Names: Iterator<Item = Name> + Clone + Send + Sync + 'a,
     Name: AsRef<str> + Send + 'a,
 {
+    search_files::<false, _, _>(cpse, path, names, must_exist, all)
+}
+
+pub(crate) fn search_files<'a, const FORMAT: bool, Names, Name>(
+    cpse: &'a CPathSea,
+    path: &'a str,
+    names: Names,
+    must_exist: bool,
+    all: bool,
+) -> impl Iterator<Item = PathBuf> + Send + 'a
+where
+    Names: Iterator<Item = Name> + Clone + Send + Sync + 'a,
+    Name: AsRef<str> + Send + 'a,
+{
     lazy(move || {
         if cpse.debug.contains(DebugKinds::SEARCH) {
             log::debug!("search in {path} (must_exist={must_exist}, all={all})");
@@ -529,7 +582,7 @@ where
         let absolute = names.clone().filter_map(move |name| {
             let name = name.as_ref();
             if is_absolute_p(name, true) {
-                readable(name.into(), casefold)
+                readable(name.into(), casefold).map(Hit::plain)
             } else {
                 None
             }
@@ -540,7 +593,7 @@ where
                 return Either::Left(std::iter::empty());
             }
             let lookup = move |element| {
-                search_element(
+                search_element::<FORMAT, _, _>(
                     cpse,
                     Cow::Borrowed(element),
                     relative.clone(),
@@ -560,16 +613,17 @@ where
             let results = elements.filter_map(lookup).flatten();
             Either::Right(results)
         });
-        distinct(absolute.chain(relative), all)
+        distinct(absolute.chain(relative), all).map(Hit::into_path::<FORMAT>)
     })
 }
 
-fn distinct(results: impl Iterator<Item = PathBuf>, all: bool) -> impl Iterator<Item = PathBuf> {
+fn distinct(results: impl Iterator<Item = Hit>, all: bool) -> impl Iterator<Item = Hit> {
     if !all {
         return Either::Left(results.take(1));
     }
     let mut seen = foldhash::HashSet::default();
-    Either::Right(results.filter(move |path| {
+    Either::Right(results.filter(move |hit| {
+        let path = &hit.path;
         #[cfg(windows)]
         let key = path
             .to_str()

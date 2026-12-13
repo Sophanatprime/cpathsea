@@ -47,3 +47,7 @@ harness = false
 [[bench]]
 name = "lookup"
 harness = false
+
+[[bench]]
+name = "windows_path"
+harness = false

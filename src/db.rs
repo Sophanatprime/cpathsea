@@ -529,7 +529,7 @@ impl Db {
         })
     }
 
-    pub(crate) fn matches<'a>(
+    pub(crate) fn candidates<'a>(
         &'a self,
         elt: impl Into<std::borrow::Cow<'a, str>>,
         name: impl AsRef<str> + 'a,
@@ -556,8 +556,7 @@ impl Db {
             if !is_match(dir, &pattern) {
                 return None;
             }
-            let file = Path::new(dir).join(actual);
-            file.is_file().then_some(file)
+            Some(Path::new(dir).join(actual))
         })
     }
 }
@@ -606,7 +605,9 @@ mod tests {
         let mut db = Db::new();
         assert!(db.add_path_db(&cpse, "tests/fixtures/ls-R"));
         assert!(db.covers("tests/fixtures//"));
-        assert!(db.matches("tests/fixtures//", "aliases").next().is_none());
+        let candidate = db.candidates("tests/fixtures//", "aliases").next().unwrap();
+        assert_eq!(candidate, Path::new("tests/fixtures/tests/aliases"));
+        assert!(!candidate.is_file());
         assert!(!db.covers("elsewhere//"));
         assert!(!is_match("root/aa/bb/c", "root//a//c"));
         assert!(is_match("root/aa/bb/c", "root//aa//c"));

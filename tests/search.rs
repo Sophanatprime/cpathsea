@@ -305,13 +305,18 @@ fn disk_woff_and_unicode() {
 }
 
 #[cfg(windows)]
-#[test]
-fn windows_format_hits_use_current_disk_spelling() {
+fn windows_path_tree(tag: &str) -> Tree {
     let root = std::env::current_dir().unwrap().join("target");
     fs::create_dir_all(&root).unwrap();
-    let root = root.join(format!("cpathsea-long-name-{}", std::process::id()));
+    let root = root.join(format!("cpathsea-{tag}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
-    let tree = Tree(root);
+    Tree(root)
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_format_hits_use_current_disk_spelling() {
+    let tree = windows_path_tree("long-name");
     tree.write("目录/First/Doc.tex", "");
     tree.write("目录/Next/DOC.TEX", "");
     let path = format!("{0}/目录/first;{0}/目录/NEXT", tree.text());
@@ -353,6 +358,116 @@ fn windows_format_hits_preserve_relative_components() {
             .as_deref(),
         Some("./src/../src/./tex_file.rs")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_indexed_hits_validate_before_selecting_and_preserve_raw_search() {
+    let tree = windows_path_tree("indexed-handles");
+    tree.write(
+        "ls-R",
+        "./dir:\ndoc.tex\n./first:\ndoc.tex\n./last:\ndoc.tex\n",
+    );
+    fs::create_dir_all(tree.0.join("dir/doc.tex")).unwrap();
+    tree.write("last/doc.tex", "");
+    let path = format!("!!{}//", tree.text());
+    for parallel in [false, true] {
+        tree.write("first/doc.tex", "");
+        let tex = CPathSea::builder()
+            .standalone()
+            .parallel(parallel)
+            .search_root(&tree.0)
+            .variable("TEXINPUTS", &path)
+            .build()
+            .unwrap();
+        let first = tree.0.join("first/doc.tex");
+        let renamed = tree.0.join("first/Doc.TEX");
+        let last = tree.0.join("last/doc.tex");
+        assert_eq!(
+            tex.find_path("doc.tex", FileFormat::TeX, false).as_ref(),
+            Some(&first)
+        );
+        fs::rename(&first, &renamed).unwrap();
+        assert_eq!(tex.path_search(&path, "doc.tex", false), Some(first));
+        assert!(tex
+            .find_paths("doc.tex", FileFormat::TeX, false, true)
+            .eq([renamed.clone(), last.clone()]));
+        fs::remove_file(renamed).unwrap();
+        assert_eq!(tex.find_path("doc.tex", FileFormat::TeX, true), Some(last));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_short_names_and_mixed_case_expand_to_disk_spelling() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let tree = windows_path_tree("short-names");
+    let file = "Long Directory Name/子目录/MixedCase Document.tex";
+    tree.write(file, "");
+    let tex = CPathSea::builder().standalone().build().unwrap();
+    let original = tree.0.join(file);
+    let expected = tex
+        .find_file(original.to_str().unwrap(), FileFormat::TeX, false)
+        .unwrap();
+    assert!(expected.ends_with(file));
+    let mixed = tree
+        .0
+        .join("LONG DIRECTORY NAME/子目录/mixedcase document.TEX");
+    assert_eq!(
+        tex.find_file(mixed.to_str().unwrap(), FileFormat::TeX, false),
+        Some(expected.clone())
+    );
+
+    let input: Vec<_> = original.as_os_str().encode_wide().chain([0]).collect();
+    let mut output = [0u16; 1024];
+    // SAFETY: input is NUL-terminated and output is writable for the supplied length.
+    let count =
+        unsafe { GetShortPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+            as usize;
+    assert!(
+        count > 0 && count < output.len(),
+        "{:?}",
+        std::io::Error::last_os_error()
+    );
+    let short = String::from_utf16(&output[..count]).unwrap();
+    if std::path::Path::new(&short) == original {
+        eprintln!("No 8.3 alias on this volume");
+        return;
+    }
+    assert_eq!(
+        tex.find_file(&short, FileFormat::TeX, false),
+        Some(expected)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_format_hits_keep_link_names() {
+    let tree = windows_path_tree("link-names");
+    tree.write("Target/tex/latex/Doc.tex", "");
+    let tex = CPathSea::builder().standalone().build().unwrap();
+    let check = |alias: &str| {
+        let input = format!("{}/{alias}/tex/latex/Doc.tex", tree.text());
+        let hit = tex.find_file(&input, FileFormat::TeX, false).unwrap();
+        assert!(
+            hit.ends_with(&format!("/{alias}/tex/latex/Doc.tex")),
+            "{hit}"
+        );
+    };
+    let result = std::process::Command::new("cmd.exe")
+        .current_dir(&tree.0)
+        .args(["/d", "/c", "mklink", "/J", "Junction", "Target"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    check("Junction");
+    match std::os::windows::fs::symlink_dir("Target", tree.0.join("Symlink")) {
+        Ok(()) => check("Symlink"),
+        Err(error) if error.raw_os_error() == Some(1314) => eprintln!("No symlink privilege"),
+        Err(error) => panic!("{error}"),
+    }
 }
 
 fn tex_live_root() -> PathBuf {

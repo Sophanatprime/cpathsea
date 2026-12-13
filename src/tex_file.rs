@@ -28,7 +28,7 @@ use itertools::Itertools;
 
 use crate::{
     expand::{brace_expand, default_expand, expand},
-    path_search::search,
+    path_search::search_files,
     variable::{environment, var_value},
 };
 use std::path::PathBuf;
@@ -242,7 +242,7 @@ pub(crate) fn find<'a>(
     all: bool,
 ) -> impl Iterator<Item = PathBuf> + Send + 'a {
     use std::borrow::Cow;
-    let hits = crate::path_search::lazy(move || {
+    crate::path_search::lazy(move || {
         let path = init_format(cpse, format);
         let spec = spec(format);
         let name = expand(cpse, name);
@@ -266,10 +266,13 @@ pub(crate) fn find<'a>(
         );
         if known && !mapped {
             let retry = must_exist.then(|| name.clone());
-            let mut hits = search(cpse, path, std::iter::once(name), false, all).peekable();
+            let mut hits =
+                search_files::<true, _, _>(cpse, path, std::iter::once(name), false, all)
+                    .peekable();
             if let Some(name) = retry {
                 if hits.peek().is_none() {
-                    hits = search(cpse, path, std::iter::once(name), true, all).peekable();
+                    hits = search_files::<true, _, _>(cpse, path, std::iter::once(name), true, all)
+                        .peekable();
                 }
             }
             return either::Either::Left(hits);
@@ -301,7 +304,7 @@ pub(crate) fn find<'a>(
             });
             std::iter::once(target).chain(aliases.into_iter().flatten().map(Cow::Owned))
         });
-        let hits = search(cpse, path, initial, false, all);
+        let hits = search_files::<true, _, _>(cpse, path, initial, false, all);
         either::Either::Right(Box::new(crate::path_search::or_else_empty(
             hits,
             move || {
@@ -312,16 +315,13 @@ pub(crate) fn find<'a>(
                         } else {
                             either::Either::Right(suffixed)
                         };
-                        search(cpse, path, retry, true, all)
+                        search_files::<true, _, _>(cpse, path, retry, true, all)
                     })
                     .into_iter()
                     .flatten()
             },
         )))
-    });
-    #[cfg(windows)]
-    let hits = hits.map(crate::filename::long_path);
-    hits
+    })
 }
 
 impl CPathSea {
