@@ -53,13 +53,25 @@ pub struct Builder {
     fallback_resolutions: Vec<u32>,
 }
 
+pub(crate) fn normalize_separators(text: String) -> String {
+    #[cfg(windows)]
+    if let Some(first) = text.find('\\') {
+        let mut bytes = text.into_bytes();
+        for byte in &mut bytes[first..] {
+            if *byte == b'\\' {
+                *byte = b'/';
+            }
+        }
+        return String::from_utf8(bytes).expect("ASCII separator replacement preserves UTF-8");
+    }
+    text
+}
+
 pub(crate) fn path_string(path: &Path) -> io::Result<String> {
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 search path"))?;
-    #[cfg(windows)]
-    let text = text.replace('\\', "/");
-    Ok(text.to_owned())
+    Ok(normalize_separators(text.to_owned()))
 }
 
 fn tree_root(dir: &Path) -> Option<PathBuf> {

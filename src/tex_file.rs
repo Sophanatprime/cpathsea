@@ -161,19 +161,27 @@ pub fn init_format_return_varlist(cpse: &CPathSea, format: FileFormat) -> String
 
 /// Borrow a format's search list, not its variable names. See [`CPathSea::init_format`].
 pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
+    if format == FileFormat::Cnf {
+        return &cpse.cnf_path;
+    }
     cpse.paths[format as usize].get_or_init(|| {
-        if format == FileFormat::Cnf {
-            return cpse.cnf_path.clone();
-        }
-        let variables = init_format_return_varlist(cpse, format);
+        let variables = spec(format).variables;
+        let program_inputs;
+        let variables = if variables.is_empty() {
+            program_inputs = init_format_return_varlist(cpse, format);
+            program_inputs.as_str()
+        } else {
+            variables
+        };
         let vars = variables.split_ascii_whitespace();
         let config = vars.clone().find_map(|key| cpse.cnf_get(key));
         let env = vars.clone().find_map(|key| environment(cpse, key, true));
-        let sep = ENV_SEP.to_string();
+        let mut sep_buf = [0; 4];
+        let sep = ENV_SEP.encode_utf8(&mut sep_buf);
         let mut path = if format == FileFormat::Db {
-            cpse.roots.join(&sep)
+            cpse.roots.join(sep)
         } else if !cpse.roots.is_empty() {
-            cpse.roots.iter().map(|root| format!("{root}//")).join(&sep)
+            cpse.roots.iter().map(|root| format!("{root}//")).join(sep)
         } else if cpse.cnf_hash().contains_key("TEXMF") && format == FileFormat::Woff {
             ".;$TEXMF/fonts/woff//".into()
         } else if matches!(format, FileFormat::ProgramText | FileFormat::ProgramBinary)
@@ -183,30 +191,28 @@ pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
         } else {
             ".".into()
         };
-        let prefix = cpse
-            .program_prefix
-            .as_deref()
-            .map(std::borrow::Cow::Borrowed)
-            .unwrap_or_else(|| std::borrow::Cow::Owned(cpse.program_name.to_ascii_uppercase()));
+        let prefix = || {
+            cpse.program_prefix
+                .as_deref()
+                .map(std::borrow::Cow::Borrowed)
+                .unwrap_or_else(|| std::borrow::Cow::Owned(cpse.program_name.to_ascii_uppercase()))
+        };
         let program_path = match format {
             FileFormat::Pk | FileFormat::Gf | FileFormat::AnyGlyph | FileFormat::Tfm => {
-                cpse.env(&format!("{prefix}FONTS"))
+                cpse.env(&format!("{}FONTS", prefix()))
             }
-            FileFormat::TeXPsHeader => cpse.env(&format!("{prefix}HEADERS")),
+            FileFormat::TeXPsHeader => cpse.env(&format!("{}HEADERS", prefix())),
             _ => None,
         };
         for value in [config, env.as_deref(), program_path].into_iter().flatten() {
             path = default_expand(cpse, value, &path).into_owned();
         }
-        #[cfg(windows)]
-        let path = path.replace('\\', "/");
-        let expanded = brace_expand(cpse, &path);
-        #[cfg(windows)]
-        let expanded = expanded.replace('\\', "/");
+        let path = crate::config::normalize_separators(path);
+        let expanded = crate::config::normalize_separators(brace_expand(cpse, &path));
         if cpse.debug.contains(DebugKinds::PATHS) {
             log::debug!("{format:?} path: {expanded}");
         }
-        if format == FileFormat::Db {
+        if format == FileFormat::Db && expanded.contains("!!") {
             expanded.replace("!!", "")
         } else {
             expanded
@@ -236,7 +242,7 @@ pub(crate) fn find<'a>(
     all: bool,
 ) -> impl Iterator<Item = PathBuf> + Send + 'a {
     use std::borrow::Cow;
-    let hits = std::iter::once_with(move || {
+    let hits = crate::path_search::lazy(move || {
         let path = init_format(cpse, format);
         let spec = spec(format);
         let name = expand(cpse, name);
@@ -259,13 +265,14 @@ pub(crate) fn find<'a>(
             FileFormat::Tfm | FileFormat::Ofm | FileFormat::Gf | FileFormat::Pk
         );
         if known && !mapped {
-            let hits = search(cpse, path, std::iter::once(name.clone()), false, all);
-            return either::Either::Left(crate::path_search::or_else_empty(hits, move || {
-                must_exist
-                    .then(|| search(cpse, path, std::iter::once(name), true, all))
-                    .into_iter()
-                    .flatten()
-            }));
+            let retry = must_exist.then(|| name.clone());
+            let mut hits = search(cpse, path, std::iter::once(name), false, all).peekable();
+            if let Some(name) = retry {
+                if hits.peek().is_none() {
+                    hits = search(cpse, path, std::iter::once(name), true, all).peekable();
+                }
+            }
+            return either::Either::Left(hits);
         }
         let as_is = known || !spec.only;
         let first = as_is
@@ -311,8 +318,7 @@ pub(crate) fn find<'a>(
                     .flatten()
             },
         )))
-    })
-    .flatten();
+    });
     #[cfg(windows)]
     let hits = hits.map(crate::filename::long_path);
     hits

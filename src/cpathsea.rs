@@ -292,7 +292,7 @@ impl CPathSea {
     /// [`crate::path_search::output`]. A non-UTF-8 first path yields `None`.
     pub fn find_file(&self, name: &str, format: FileFormat, must_exist: bool) -> Option<String> {
         self.find_path(name, format, must_exist)
-            .and_then(|path| crate::path_search::output(&path))
+            .and_then(crate::path_search::into_output)
     }
 
     /// Find the first file using format-specific suffixes and search paths.
@@ -311,8 +311,9 @@ impl CPathSea {
         format: FileFormat,
         must_exist: bool,
         all: bool,
-    ) -> PathIter<'a> {
-        PathIter::new(self.find_paths(name, format, must_exist, all))
+    ) -> impl Iterator<Item = String> + Send + 'a {
+        self.find_paths(name, format, must_exist, all)
+            .filter_map(crate::path_search::into_output)
     }
 
     /// Iterate over native paths in search order. Lookup starts on the first `next()`.
@@ -331,28 +332,19 @@ impl CPathSea {
     }
 }
 
-/// Lazy UTF-8 search results with platform separators converted to `/`.
-pub struct PathIter<'cp> {
-    inner: Box<dyn Iterator<Item = PathBuf> + Send + 'cp>,
-}
-impl<'cp> PathIter<'cp> {
-    pub(crate) fn new(paths: impl Iterator<Item = PathBuf> + Send + 'cp) -> Self {
-        Self {
-            inner: Box::new(paths),
-        }
-    }
-}
-impl Iterator for PathIter<'_> {
-    type Item = String;
-    fn next(&mut self) -> Option<String> {
-        self.inner
-            .find_map(|path| crate::path_search::output(&path))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_lookup_iterators_does_not_initialize_search() {
+        let cpse = CPathSea::empty();
+        let _paths = cpse.find_paths("plain.tex", FileFormat::TeX, false, true);
+        let _files = cpse.find_file_generic("plain", FileFormat::TeX, true, true);
+        let _explicit = cpse.all_path_search(".", "plain.tex");
+        assert!(cpse.paths[FileFormat::TeX as usize].get().is_none());
+        assert!(cpse.db.get().is_none());
+    }
 
     #[test]
     fn instance_is_send_and_sync() {

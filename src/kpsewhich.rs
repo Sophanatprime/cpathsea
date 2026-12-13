@@ -23,7 +23,6 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
 use crate::{
-    cnf::cnf_get,
     tex_file::{init_format, spec},
     types::FileFormat,
     variable::environment,
@@ -185,22 +184,22 @@ pub fn help_formats(cpse: &CPathSea) -> String {
         let (source, raw) =
             if let Some(value) = keys.clone().find_map(|key| environment(cpse, key, true)) {
                 ("environment", value)
-            } else if let Some(value) = keys.find_map(|key| cnf_get(cpse, key)) {
+            } else if let Some(value) = keys.find_map(|key| cpse.cnf_get(key)) {
                 (
                     if format == Cnf {
                         "compile-time paths.h"
                     } else {
                         "texmf.cnf"
                     },
-                    value,
+                    value.into(),
                 )
             } else if matches!(format, ProgramText | ProgramBinary) {
                 (
                     "compile-time paths.h",
-                    format!(".;$TEXMF/{}//", cpse.program_name),
+                    format!(".;$TEXMF/{}//", cpse.program_name).into(),
                 )
             } else {
-                ("default", init_format(cpse, format).to_owned())
+                ("default", init_format(cpse, format).into())
             };
         writeln!(result, "  [original path (from {source}) = {raw}]").unwrap();
     }

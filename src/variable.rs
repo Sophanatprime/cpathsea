@@ -21,12 +21,12 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public
 License along with this library; if not, see <https://www.gnu.org/licenses/>. */
 
-use crate::cnf::cnf_get;
 use crate::expand::expand;
 use crate::types::DebugKinds;
 use crate::{is_var_begin_delimiter, is_var_char, is_var_end_delimiter, is_var_start, CPathSea};
+use std::borrow::Cow;
 
-pub(crate) fn environment(cpse: &CPathSea, var: &str, dotted: bool) -> Option<String> {
+pub(crate) fn environment<'a>(cpse: &'a CPathSea, var: &str, dotted: bool) -> Option<Cow<'a, str>> {
     let program = &cpse.program_name;
     let first = if dotted {
         cpse.env(&format!("{var}.{program}"))
@@ -35,11 +35,12 @@ pub(crate) fn environment(cpse: &CPathSea, var: &str, dotted: bool) -> Option<St
     };
     let result = first
         .or_else(|| cpse.env(&format!("{var}_{program}")))
-        .or_else(|| cpse.env(var))
-        .map(str::to_owned);
+        .or_else(|| cpse.env(var))?;
     #[cfg(windows)]
-    let result = result.map(|text| text.replace('\\', "/"));
-    result
+    if result.contains('\\') {
+        return Some(Cow::Owned(result.replace('\\', "/")));
+    }
+    Some(Cow::Borrowed(result))
 }
 
 impl CPathSea {
@@ -76,8 +77,14 @@ impl CPathSea {
 /// Look up a bare key with overrides and expand its value. See [`CPathSea::var_value`].
 pub fn var_value(cpse: &CPathSea, var: &str) -> Option<String> {
     let result = environment(cpse, var, true)
-        .or_else(|| cnf_get(cpse, var))
-        .map(|value| expand(cpse, &value).into_owned());
+        .or_else(|| cpse.cnf_get(var).map(Cow::Borrowed))
+        .map(|value| {
+            if value.contains('$') {
+                expand(cpse, &value).into_owned()
+            } else {
+                cpse.tilde_expand(value).into_owned()
+            }
+        });
     if cpse.debug.contains(DebugKinds::VARS) {
         log::debug!("variable {var} = {result:?}");
     }
@@ -99,15 +106,22 @@ fn expand_inner(cpse: &CPathSea, s: &str, stack: &mut Vec<String>) -> String {
         if stack.len() >= 128 || stack.iter().any(|entry| entry == var) {
             return false;
         }
-        let Some(value) = environment(cpse, var, false).or_else(|| cnf_get(cpse, var)) else {
+        let Some(value) =
+            environment(cpse, var, false).or_else(|| cpse.cnf_get(var).map(Cow::Borrowed))
+        else {
             return false;
         };
         if cpse.debug.contains(DebugKinds::VARS) {
             log::debug!("expanding {var} = {value}");
         }
-        stack.push(var.to_owned());
-        let nested = expand_inner(cpse, &value, stack);
-        stack.pop();
+        let nested = if value.contains('$') {
+            stack.push(var.to_owned());
+            let expanded = expand_inner(cpse, &value, stack);
+            stack.pop();
+            Cow::Owned(expanded)
+        } else {
+            value
+        };
         output.push_str(&crate::expand::tilde_expand(cpse, nested));
         true
     };

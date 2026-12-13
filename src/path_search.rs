@@ -27,7 +27,6 @@ use crate::filename::key;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
-use crate::cpathsea::PathIter;
 use either::Either;
 use std::borrow::Cow;
 
@@ -187,7 +186,7 @@ impl<'p> Iterator for PathElement<'p> {
 /// Prefer [`CPathSea::path_search_list`] for native paths or first-match lookup.
 pub struct PathSearcher<'cp, R, T: Iterator<Item = R>> {
     pending: Option<(&'cp CPathSea, &'cp str, T, bool)>,
-    results: Option<PathIter<'cp>>,
+    results: Option<Box<dyn Iterator<Item = PathBuf> + Send + 'cp>>,
 }
 
 impl<'cp, R, T: Iterator<Item = R>> PathSearcher<'cp, R, T> {
@@ -215,23 +214,31 @@ where
     type Item = String;
     fn next(&mut self) -> Option<String> {
         if let Some((cpse, path, files, must_exist)) = self.pending.take() {
-            self.results = Some(PathIter::new(search(cpse, path, files, must_exist, true)));
+            self.results = Some(Box::new(search(cpse, path, files, must_exist, true)));
         }
-        self.results.as_mut()?.next()
+        self.results.as_mut()?.find_map(into_output)
     }
 }
 
 /// Format a native path for CLI output. Returns `None` for non-UTF-8 paths.
 /// On Windows, convert separators to `/` and lowercase an initial drive letter.
 pub fn output(path: &Path) -> Option<String> {
-    let mut text = crate::config::path_string(path).ok()?;
+    crate::config::path_string(path).ok().map(format_drive)
+}
+
+pub(crate) fn into_output(path: PathBuf) -> Option<String> {
+    let text = path.into_os_string().into_string().ok()?;
+    Some(format_drive(crate::config::normalize_separators(text)))
+}
+
+fn format_drive(mut text: String) -> String {
     if cfg!(windows)
         && text.as_bytes().get(1) == Some(&b':')
         && text.as_bytes()[0].is_ascii_alphabetic()
     {
         text[..1].make_ascii_lowercase();
     }
-    Some(text)
+    text
 }
 
 /// Open a regular file to test readability and return the original path on success.
@@ -269,15 +276,30 @@ fn readable(file: PathBuf, fold: bool) -> Option<PathBuf> {
     } else {
         parent
     };
-    let wanted = key(file.file_name()?.to_str()?, fold || cfg!(windows));
+    let requested = file.file_name()?.to_str()?;
+    let ascii_only = !fold && requested.is_ascii();
+    let wanted = key(requested, fold || cfg!(windows));
     std::fs::read_dir(parent).ok()?.flatten().find_map(|entry| {
         let name = entry.file_name();
         let actual = name.to_str()?;
-        if !fold && actual.is_ascii() && file.file_name()?.to_str()?.is_ascii() {
+        if (ascii_only && actual.is_ascii()) || key(actual, fold || cfg!(windows)) != wanted {
             return None;
         }
-        (key(actual, fold || cfg!(windows)) == wanted && entry.path().is_file())
-            .then(|| entry.path())
+        let path = entry.path();
+        path.is_file().then_some(path)
+    })
+}
+
+pub(crate) fn lazy<Iter: Iterator>(
+    init: impl FnOnce() -> Iter,
+) -> impl Iterator<Item = Iter::Item> {
+    let mut init = Some(init);
+    let mut iter = None;
+    std::iter::from_fn(move || {
+        if let Some(start) = init.take() {
+            iter = Some(start());
+        }
+        iter.as_mut()?.next()
     })
 }
 
@@ -297,13 +319,29 @@ where
     }
 }
 
+type ElementHits<'a> =
+    Either<std::iter::Once<PathBuf>, Box<dyn Iterator<Item = PathBuf> + Send + 'a>>;
+
+fn element_hits<'a>(
+    mut hits: impl Iterator<Item = PathBuf> + Send + 'a,
+    all: bool,
+) -> Option<ElementHits<'a>> {
+    let first = std::iter::once(hits.next()?);
+    Some(if all {
+        Either::Right(Box::new(first.chain(hits)))
+    } else {
+        Either::Left(first)
+    })
+}
+
 fn search_element<'a, Names, Name>(
     cpse: &'a CPathSea,
     element: Cow<'a, str>,
     names: Names,
     must_exist: bool,
     casefold: bool,
-) -> Option<Box<dyn Iterator<Item = PathBuf> + Send + 'a>>
+    all: bool,
+) -> Option<ElementHits<'a>>
 where
     Names: Iterator<Item = Name> + Clone + Send + 'a,
     Name: AsRef<str> + Send + 'a,
@@ -322,12 +360,11 @@ where
     let covered = db.covers(&elt);
     if covered {
         let pattern = elt.clone();
-        let mut indexed = names
+        let indexed = names
             .clone()
-            .flat_map(move |name| db.matches(pattern.clone(), name))
-            .peekable();
-        if indexed.peek().is_some() {
-            return Some(Box::new(indexed));
+            .flat_map(move |name| db.matches(pattern.clone(), name));
+        if let Some(hits) = element_hits(indexed, all) {
+            return Some(hits);
         }
     }
     if db_only || elt.is_empty() || (covered && !must_exist) {
@@ -349,16 +386,13 @@ where
             })
         })
     };
-    let mut direct = disk(false).peekable();
-    if direct.peek().is_some() {
-        return Some(Box::new(direct));
-    }
-    if casefold {
-        let mut folded = disk(true).peekable();
-        folded.peek()?;
-        return Some(Box::new(folded));
-    }
-    None
+    element_hits(disk(false), all).or_else(|| {
+        if casefold {
+            element_hits(disk(true), all)
+        } else {
+            None
+        }
+    })
 }
 
 /// CLI-style UTF-8 lookup: enumerate existing directories in a brace-expanded list
@@ -371,33 +405,31 @@ pub fn search_expanded_path<'a>(
     name: &'a str,
     must_exist: bool,
     all: bool,
-) -> PathIter<'a> {
-    PathIter::new(
-        std::iter::once_with(move || {
-            let name = crate::expand::expand(cpse, name);
-            let casefold = !cfg!(windows) && crate::tex_file::flag(cpse, "texmf_casefold_search");
-            if is_absolute_p(&name, true) {
-                return Either::Left(readable(name.as_ref().into(), casefold).into_iter());
-            }
-            if cpse.debug.contains(DebugKinds::SEARCH) {
-                log::debug!("search {name} in {expanded}");
-            }
-            let results =
-                crate::expand::expanded_directories(cpse, expanded).flat_map(move |dir| {
-                    search_element(
-                        cpse,
-                        Cow::Owned(dir),
-                        std::iter::once(name.clone()),
-                        must_exist,
-                        casefold,
-                    )
-                    .into_iter()
-                    .flatten()
-                });
-            Either::Right(distinct(results, all))
-        })
-        .flatten(),
-    )
+) -> impl Iterator<Item = String> + Send + 'a {
+    lazy(move || {
+        let name = crate::expand::expand(cpse, name);
+        let casefold = !cfg!(windows) && crate::tex_file::flag(cpse, "texmf_casefold_search");
+        if is_absolute_p(&name, true) {
+            return Either::Left(readable(name.as_ref().into(), casefold).into_iter());
+        }
+        if cpse.debug.contains(DebugKinds::SEARCH) {
+            log::debug!("search {name} in {expanded}");
+        }
+        let results = crate::expand::expanded_directories(cpse, expanded).flat_map(move |dir| {
+            search_element(
+                cpse,
+                Cow::Owned(dir),
+                std::iter::once(name.clone()),
+                must_exist,
+                casefold,
+                all,
+            )
+            .into_iter()
+            .flatten()
+        });
+        Either::Right(distinct(results, all))
+    })
+    .filter_map(into_output)
 }
 
 /// Search a prepared list, retaining `!!` and `//` for the search engine.
@@ -409,14 +441,12 @@ pub fn search_path<'a>(
     name: &'a str,
     must_exist: bool,
     all: bool,
-) -> PathIter<'a> {
-    PathIter::new(
-        std::iter::once_with(move || {
-            let name = crate::expand::expand(cpse, name);
-            search(cpse, path, std::iter::once(name), must_exist, all)
-        })
-        .flatten(),
-    )
+) -> impl Iterator<Item = String> + Send + 'a {
+    lazy(move || {
+        let name = crate::expand::expand(cpse, name);
+        search(cpse, path, std::iter::once(name), must_exist, all)
+    })
+    .filter_map(into_output)
 }
 
 impl CPathSea {
@@ -438,7 +468,7 @@ impl CPathSea {
         path: &'a str,
         name: &'a str,
     ) -> impl Iterator<Item = PathBuf> + 'a {
-        std::iter::once_with(move || {
+        lazy(move || {
             search(
                 self,
                 path,
@@ -447,7 +477,6 @@ impl CPathSea {
                 true,
             )
         })
-        .flatten()
     }
 
     /// Search an expanded path for pre-expanded candidates, without adding suffixes.
@@ -468,7 +497,7 @@ impl CPathSea {
 #[cfg(feature = "parallel")]
 fn ordered<'a>(
     mut elements: PathElement<'a>,
-    lookup: impl Fn(&'a str) -> Option<Box<dyn Iterator<Item = PathBuf> + Send + 'a>> + Sync + 'a,
+    lookup: impl Fn(&'a str) -> Option<ElementHits<'a>> + Sync + 'a,
 ) -> impl Iterator<Item = PathBuf> + 'a {
     let mut first = true;
     std::iter::from_fn(move || loop {
@@ -505,7 +534,7 @@ where
     Names: Iterator<Item = Name> + Clone + Send + Sync + 'a,
     Name: AsRef<str> + Send + 'a,
 {
-    std::iter::once_with(move || {
+    lazy(move || {
         if cpse.debug.contains(DebugKinds::SEARCH) {
             log::debug!("search in {path} (must_exist={must_exist}, all={all})");
         }
@@ -518,48 +547,50 @@ where
                 None
             }
         });
-        let relative = std::iter::once_with(
-            move || -> Option<Box<dyn Iterator<Item = PathBuf> + Send + 'a>> {
-                let relative = names.filter(|name| !is_absolute_p(name.as_ref(), true));
-                relative.clone().next()?;
-                let lookup = move |element| {
-                    search_element(
-                        cpse,
-                        Cow::Borrowed(element),
-                        relative.clone(),
-                        must_exist,
-                        casefold,
-                    )
-                };
-                let elements = PathElement::new(path, false);
-                #[cfg(feature = "parallel")]
-                if cpse.parallel_enabled() {
-                    return Some(Box::new(ordered(elements, lookup)));
-                }
-                Some(Box::new(elements.filter_map(lookup).flatten()))
-            },
-        )
-        .flatten()
-        .flatten();
+        let relative = lazy(move || {
+            let relative = names.filter(|name| !is_absolute_p(name.as_ref(), true));
+            if relative.clone().next().is_none() {
+                return Either::Left(std::iter::empty());
+            }
+            let lookup = move |element| {
+                search_element(
+                    cpse,
+                    Cow::Borrowed(element),
+                    relative.clone(),
+                    must_exist,
+                    casefold,
+                    all,
+                )
+            };
+            let elements = PathElement::new(path, false);
+            #[cfg(feature = "parallel")]
+            let results = if cpse.parallel_enabled() {
+                Either::Left(ordered(elements, lookup))
+            } else {
+                Either::Right(elements.filter_map(lookup).flatten())
+            };
+            #[cfg(not(feature = "parallel"))]
+            let results = elements.filter_map(lookup).flatten();
+            Either::Right(results)
+        });
         distinct(absolute.chain(relative), all)
     })
-    .flatten()
 }
 
 fn distinct(results: impl Iterator<Item = PathBuf>, all: bool) -> impl Iterator<Item = PathBuf> {
+    if !all {
+        return Either::Left(results.take(1));
+    }
     let mut seen = std::collections::HashSet::new();
-    results
-        .take(if all { usize::MAX } else { 1 })
-        .filter(move |path| {
-            if !all {
-                return true;
-            }
-            #[cfg(windows)]
-            let key = output(path).map(|text| text.to_lowercase());
-            #[cfg(not(windows))]
-            let key = path.as_os_str().to_owned();
-            seen.insert(key)
-        })
+    Either::Right(results.filter(move |path| {
+        #[cfg(windows)]
+        let key = path
+            .to_str()
+            .map(|text| crate::config::normalize_separators(text.to_lowercase()));
+        #[cfg(not(windows))]
+        let key = path.as_os_str().to_owned();
+        seen.insert(key)
+    }))
 }
 
 #[cfg(test)]

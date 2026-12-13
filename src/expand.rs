@@ -317,7 +317,7 @@ pub(crate) fn expanded_directories<'a>(
 ) -> impl Iterator<Item = String> + 'a {
     PathElement::new(expanded, false)
         .flat_map(|elt| element_dirs(cpse, elt.trim_start_matches("!!")))
-        .filter_map(|dir| crate::path_search::output(&dir))
+        .filter_map(crate::path_search::into_output)
         .map(|mut dir| {
             if dir.ends_with('/') && dir.len() > 1 && !dir.ends_with(":/") {
                 dir.pop();
