@@ -44,3 +44,7 @@ harness = false
 [[bench]]
 name = "large"
 harness = false
+
+[[bench]]
+name = "lookup"
+harness = false

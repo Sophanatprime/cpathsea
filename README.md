@@ -123,6 +123,16 @@ cpsewhich --help-formats
 
 `cargo test --locked --workspace` 运行工作区测试。小型索引和别名样本在 `tests/fixtures/`。库和命令行工具声明的最低 Rust 版本为 1.85，开发依赖 Criterion 0.8.2 要求运行测试和基准时使用 Rust 1.86 或更高版本。
 
+基础查找基准 `lookup` 直接调用 `resolve_tex_environment()`，优先检查基准程序所在目录，再按 `PATH` 顺序选择 TeX 安装。未找到兼容安装时跳过。基准只调用 Rust API，不启动其他程序或加载 TeX 动态库。环境发现不计入耗时。
+
+```powershell
+cargo bench --bench lookup -- --noplot --save-baseline before-opt
+# 修改代码后在相同环境复测
+cargo bench --bench lookup -- --noplot --baseline before-opt
+```
+
+`cold` 分开测构建实例、已构建实例首次加载索引、已构建实例首次查找 `plain.tex`（包含按需加载索引），不清空操作系统缓存。`serial` 和 `parallel` 使用已预热的实例，分别测首项、补后缀、未命中、`must_exist` 重试、全部结果和显式路径查找。全量查询逐项消费，不收集成数组。`batch` 每轮依次查找 16 个不同文件，耗时为整批时间，吞吐量按文件数计算。未编入 `parallel` 时只测串行。运行前需确保安装中包含样本文件及至少两个 `color.sty` 命中。
+
 大型索引不随仓库分发。要运行大索引基准，可将完整 TeX Live 2026 安装的 `texmf-dist/ls-R` 复制到 `tests/ls-R-large`；缺少该文件时会跳过此基准。
 
 `cargo bench --bench large -- --noplot` 使用 `tests/ls-R-large` 的完整副本，分别测量读取并建索引、单路径查询和 128 个路径元素的串行/并行查询。临时目录仅创建 4 个命中文件，不复制完整 TeX 树。路径使用 `!!`，长路径的前 127 项不匹配，最后一项命中。热查询测首个命中、未命中和全部 3 个命中，计时前校验路径及顺序。建索引时间不包含样本复制与索引析构，不清空系统文件缓存。
