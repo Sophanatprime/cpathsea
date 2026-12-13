@@ -1,5 +1,9 @@
 use cpathsea::{resolve_tex_environment, FileFormat, FileSecurity};
 
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let cpse = resolve_tex_environment()
         .expect("unable to find TeX environment")

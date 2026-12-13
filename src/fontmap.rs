@@ -23,8 +23,8 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
 use crate::{filename::key, path_search::search, tex_file::init_format, CPathSea, FileFormat};
+use foldhash::HashMap;
 use std::{
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };

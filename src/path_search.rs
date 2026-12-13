@@ -568,7 +568,7 @@ fn distinct(results: impl Iterator<Item = PathBuf>, all: bool) -> impl Iterator<
     if !all {
         return Either::Left(results.take(1));
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = foldhash::HashSet::default();
     Either::Right(results.filter(move |path| {
         #[cfg(windows)]
         let key = path

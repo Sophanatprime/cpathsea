@@ -123,6 +123,8 @@ cpsewhich --help-formats
 
 `cargo test --locked --workspace` 运行工作区测试。小型索引和别名样本在 `tests/fixtures/`。库和命令行工具声明的最低 Rust 版本为 1.85，开发依赖 Criterion 0.8.2 要求运行测试和基准时使用 Rust 1.86 或更高版本。
 
+Windows 上的 `cpsewhich`、`basic` 示例及 `lookup`、`large` 基准使用 `mimalloc`。`cpathsea` 库本身不设置全局分配器，嵌入其他程序时由宿主选择。文件索引和目录表使用非密码学哈希 `foldhash`，查找顺序不依赖哈希表的迭代顺序。
+
 基础查找基准 `lookup` 直接调用 `resolve_tex_environment()`，优先检查基准程序所在目录，再按 `PATH` 顺序选择 TeX 安装。未找到兼容安装时跳过。基准只调用 Rust API，不启动其他程序或加载 TeX 动态库。环境发现不计入耗时。
 
 ```powershell

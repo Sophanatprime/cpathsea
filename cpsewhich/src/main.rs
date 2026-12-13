@@ -1,5 +1,9 @@
 mod options;
 
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use clap::ArgMatches;
 use cpathsea::{
     cnf::cnf_line_env_program_name,

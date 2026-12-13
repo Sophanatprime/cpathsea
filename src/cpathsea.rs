@@ -64,7 +64,7 @@ pub struct CPathSea {
     pub(crate) program_prefix: Option<String>,
     pub(crate) fallback_font: Option<String>,
     pub(crate) fallback_resolutions: Vec<u32>,
-    pub(crate) suffixes: HashMap<(usize, bool), Vec<String>>,
+    pub(crate) suffixes: foldhash::HashMap<(usize, bool), Vec<String>>,
     pub(crate) paths: [OnceLock<String>; FileFormat::counts()],
 
     db: OnceLock<Db>,
@@ -73,8 +73,8 @@ pub struct CPathSea {
     pub(crate) debug: DebugKinds,
 
     pub(crate) program_name: String,
-    directories: RwLock<HashMap<String, Option<PathBuf>>>,
-    recursive_dirs: RwLock<HashMap<String, Arc<[PathBuf]>>>,
+    directories: RwLock<foldhash::HashMap<String, Option<PathBuf>>>,
+    recursive_dirs: RwLock<foldhash::HashMap<String, Arc<[PathBuf]>>>,
 }
 
 impl Default for CPathSea {
@@ -95,7 +95,7 @@ impl CPathSea {
             program_prefix: None,
             fallback_font: None,
             fallback_resolutions: Vec::new(),
-            suffixes: HashMap::new(),
+            suffixes: foldhash::HashMap::default(),
             paths: std::array::from_fn(|_| OnceLock::new()),
             db: OnceLock::new(),
             font_map: OnceLock::new(),

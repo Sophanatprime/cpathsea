@@ -2,6 +2,10 @@ use cpathsea::{CPathSea, FileFormat};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use std::{fs, hint::black_box, path::PathBuf, time::Duration};
 
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const PLAIN: &str = "tex/plain/base/plain.tex";
 const HYPHEN: [&str; 3] = [
     "tex/cslatex/base/hyphen.cfg",
