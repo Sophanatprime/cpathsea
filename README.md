@@ -1,9 +1,9 @@
 # cpathsea
 
-cpathsea is a Rust library for finding TeX files. It reads `texmf.cnf` and
-`ls-R`, expands kpathsea-style paths, and searches by file format. The
-workspace also includes `cpsewhich`, a command-line program with options based
-on `kpsewhich`.
+cpathsea is a Rust rewrite of [kpathsea](https://tug.org/kpathsea/), the TeX
+path-search library. It reads `texmf.cnf` and `ls-R`, expands kpathsea-style
+paths, and searches by file format. The workspace also includes `cpsewhich`, a
+command-line program with options based on `kpsewhich`.
 
 It does not need to start TeX programs or load a TeX Live DLL. A single process
 can create separate contexts for separate installations. Unicode file names
