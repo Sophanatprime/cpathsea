@@ -1,5 +1,8 @@
 # cpathsea 公开接口速查
 
+For choosing the right builder, configuration source, and installation
+discovery mode, see [BUILDER.md](BUILDER.md).
+
 运行 `cargo doc -p cpathsea --no-deps --open` 查看完整 Rustdoc。下面的 `tex` 是一个 `CPathSea` 实例。优先使用实例方法；同名自由函数仍可用，但 `tex.cnf_get(key)` 返回借用的 `Option<&str>`，`cnf_get(&tex, key)` 返回拥有所有权的 `Option<String>`。
 
 ## 查配置、取变量，还是生成搜索路径？

@@ -100,4 +100,13 @@ fn main() {
     let timer = std::time::Instant::now();
     let _ = cpse.find_file("article.cls", FileFormat::TeX, true);
     println!("finder takes: {} us", timer.elapsed().as_micros());
+    if let Some(cnf) = cpse.find_file("texmf.cnf", FileFormat::Cnf, true) {
+        let timer = std::time::Instant::now();
+        let ok = cpse.out_name_ok(&cnf);
+        println!(
+            "texmf.cnf can be written: {:?}, takes: {} us",
+            ok,
+            timer.elapsed().as_micros()
+        );
+    }
 }

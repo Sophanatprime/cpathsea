@@ -148,7 +148,22 @@ impl CPathSea {
         }))
     }
 
-    /// Start a fallible configuration with automatic discovery and sequential lookup.
+    /// Start a configuration that reads process environment and attempts to find
+    /// a TeX tree for the current executable or on `PATH`.
+    ///
+    /// An explicit `TEXMFCNF` selects configuration files; `TEXMFROOT` selects
+    /// the installation root. Otherwise, a supported tree beside the executable
+    /// is preferred over trees found on `PATH`. No external program is run.
+    /// Missing configuration is not an error: the resulting context has only
+    /// the current directory and explicitly supplied roots unless its paths are
+    /// otherwise configured. The `ls-R` index is read lazily on first lookup.
+    ///
+    /// To propagate configuration errors instead of falling back to an empty
+    /// context, call [`Self::builder`] and then [`crate::Builder::build`]. Choose
+    /// [`crate::Builder::tex_live`] to pin a root,
+    /// [`crate::Builder::first_cnf_file`] to pin the bootstrap file, or
+    /// [`crate::Builder::standalone`] to disable discovery and environment
+    /// overrides. See `BUILDER.md` for a comparison of the modes.
     pub fn builder() -> crate::Builder {
         crate::Builder::default()
     }

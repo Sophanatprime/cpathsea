@@ -121,7 +121,16 @@ fn check(cpse: &CPathSea, name: &str, security: SecurityType, output: bool) -> b
         return false;
     }
     let extended = security.contains(SecurityType::ExtendedVariables);
-    if security.contains(SecurityType::DisallowHidden) && !(extended && path.is_absolute()) && path.components().any(|part|matches!(part,Component::Normal(value) if value.as_encoded_bytes().starts_with(b".") && value!=".tex")){return false;}
+    if security.contains(SecurityType::DisallowHidden)
+        && !(extended && path.is_absolute())
+        && path.components()
+            .any(|part| matches!(
+                part,
+                Component::Normal(value) if value.as_encoded_bytes().starts_with(b".") && value != ".tex")
+            )
+    {
+        return false;
+    }
     if output && security.contains(SecurityType::DisallowExecutables) {
         let basename = path
             .file_name()
