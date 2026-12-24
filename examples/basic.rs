@@ -99,7 +99,16 @@ fn main() {
     println!("builder takes: {} ms", timer.elapsed().as_millis());
     let timer = std::time::Instant::now();
     let _ = cpse.find_file("article.cls", FileFormat::TeX, true);
-    println!("finder takes: {} us", timer.elapsed().as_micros());
+    println!("finder to file takes: {} us", timer.elapsed().as_micros());
+    let timer = std::time::Instant::now();
+    let _ = cpse.find_path("article.cls", FileFormat::TeX, true);
+    println!("finder to path takes: {} us", timer.elapsed().as_micros());
+    let timer = std::time::Instant::now();
+    let _ = cpse.find_raw_path("article.cls", FileFormat::TeX, true);
+    println!(
+        "finder to raw path takes: {} us",
+        timer.elapsed().as_micros()
+    );
     if let Some(cnf) = cpse.find_file("texmf.cnf", FileFormat::Cnf, true) {
         let timer = std::time::Instant::now();
         let ok = cpse.out_name_ok(&cnf);
