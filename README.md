@@ -6,11 +6,11 @@ paths, and searches by file format. The workspace also includes `cpsewhich`, a
 command-line program with options based on `kpsewhich`.
 
 It does not need to start TeX programs or load a TeX Live DLL. A single process
-can create separate contexts for separate installations. Unlike kpathsea,
+can create separate contexts for separate installations.
 cpathsea is thread-safe: a `CPathSea` instance can be shared for concurrent
 lookups. It also supports Unicode file names and uses native operating-system
 paths rather than treating paths as encoded byte strings. Configuration and
-index text must be UTF-8; file names are passed to the operating system without
+ls-R must be UTF-8 encoding; file names are passed to the operating system without
 lossy conversion or Unicode normalization. The library uses the LGPL
 2.1-or-later license.
 
@@ -86,6 +86,12 @@ For a path you supply yourself, use `path_search()`; it does not add suffixes.
 Paths are searched in order, and results stay in that order. An `!!` path
 element uses `ls-R` only and never falls back to disk. `must_exist` permits a
 disk retry after an index miss on ordinary elements.
+
+For `File::open` or similar OS file operations, `find_raw_path()` and
+`find_raw_paths()` skip Windows case and long-name restoration. They use the
+same format paths, suffixes, and search order. `open_file()` uses this faster
+path directly. Use `find_path()` when you need the on-disk spelling in the
+returned path.
 
 The context can be shared between threads. Library lookups are sequential by
 default, which preserves lazy early exit for a single file. To build large

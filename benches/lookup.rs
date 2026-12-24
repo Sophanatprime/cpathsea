@@ -108,6 +108,8 @@ fn lookup(criterion: &mut Criterion) {
                 .find_path(name, TeX, false)
                 .unwrap_or_else(|| panic!("missing {name}"));
             assert_eq!(tex.find_path(name, TeX, false).as_ref(), Some(&expected));
+            let raw = tex.find_raw_path(name, TeX, false).unwrap();
+            assert!(same_file::is_same_file(raw, expected).unwrap());
         }
         let first = tex.find_path(HIT, TeX, false).unwrap();
         assert_eq!(tex.find_path("plain", TeX, false).as_ref(), Some(&first));
@@ -159,21 +161,30 @@ fn lookup(criterion: &mut Criterion) {
             })
         });
         group.throughput(Throughput::Elements(BATCH.len() as u64));
-        group.bench_function("find_path/distinct", |bencher| {
-            bencher.iter_batched_ref(
-                || {
-                    let fresh = instance(parallel);
-                    fresh.path_db();
-                    fresh
-                },
-                |fresh| {
-                    for name in black_box(&BATCH) {
-                        black_box(fresh.find_path(name, TeX, false));
-                    }
-                },
-                BatchSize::PerIteration,
-            )
-        });
+        for (case, raw) in [
+            ("find_path/distinct", false),
+            ("find_raw_path/distinct", true),
+        ] {
+            group.bench_function(case, |bencher| {
+                bencher.iter_batched_ref(
+                    || {
+                        let fresh = instance(parallel);
+                        fresh.path_db();
+                        fresh
+                    },
+                    |fresh| {
+                        for name in black_box(&BATCH) {
+                            black_box(if raw {
+                                fresh.find_raw_path(name, TeX, false)
+                            } else {
+                                fresh.find_path(name, TeX, false)
+                            });
+                        }
+                    },
+                    BatchSize::PerIteration,
+                )
+            });
+        }
         group.finish();
     }
 }

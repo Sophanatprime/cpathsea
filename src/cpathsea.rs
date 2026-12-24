@@ -293,13 +293,13 @@ impl CPathSea {
         }
     }
 
-    /// Search with disk fallback and open the first match for reading.
+    /// Open the first [`Self::find_raw_path`] match for reading with disk fallback enabled.
     /// No filename policy is applied automatically; use [`crate::FileSecurity`] if needed.
     ///
     /// # Errors
     /// Returns [`std::io::ErrorKind::NotFound`] on a miss, or the file open error.
     pub fn open_file(&self, name: &str, format: FileFormat) -> std::io::Result<std::fs::File> {
-        let path = self.find_path(name, format, true).ok_or_else(|| {
+        let path = self.find_raw_path(name, format, true).ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("{format:?} file not found: {name}"),
@@ -345,9 +345,25 @@ impl CPathSea {
     /// Unlike [`Self::path_search`], this chooses the path from `format` and
     /// can append a suffix. Use [`Self::find_paths`] for multiple hits.
     /// `must_exist` permits a disk retry after a database miss, except under `!!`.
-    /// No missing file is generated.
+    /// No missing file is generated. On Windows this restores long names and case;
+    /// use [`Self::find_raw_path`] if you only need a path for file I/O.
     pub fn find_path(&self, name: &str, format: FileFormat, must_exist: bool) -> Option<PathBuf> {
         self.find_paths(name, format, must_exist, false).next()
+    }
+
+    /// Find the first match for [`std::fs::File::open`] or other file operations.
+    ///
+    /// Uses the same format paths, suffixes and `must_exist` rules as [`Self::find_path`].
+    /// On Windows this skips restoring long names and case, so the path may retain
+    /// a short name or the spelling from the query or index. On other platforms
+    /// the two methods are identical. Use [`Self::open_file`] to open the file directly.
+    pub fn find_raw_path(
+        &self,
+        name: &str,
+        format: FileFormat,
+        must_exist: bool,
+    ) -> Option<PathBuf> {
+        self.find_raw_paths(name, format, must_exist, false).next()
     }
 
     /// UTF-8 counterpart of [`Self::find_paths`]. Non-UTF-8 results are skipped.
@@ -374,7 +390,21 @@ impl CPathSea {
         must_exist: bool,
         all: bool,
     ) -> impl Iterator<Item = PathBuf> + Send + 'a {
-        crate::tex_file::find(self, name, format, must_exist, all)
+        crate::tex_file::find::<{ cfg!(windows) }>(self, name, format, must_exist, all)
+    }
+
+    /// Like [`Self::find_paths`], but skip Windows long-name and case restoration
+    /// as in [`Self::find_raw_path`]. Lookup starts on the first `next()`.
+    /// With `all` false, yield at most one hit; otherwise yield distinct matches
+    /// in search order. `must_exist` permits disk retry except under `!!`.
+    pub fn find_raw_paths<'a>(
+        &'a self,
+        name: &'a str,
+        format: FileFormat,
+        must_exist: bool,
+        all: bool,
+    ) -> impl Iterator<Item = PathBuf> + Send + 'a {
+        crate::tex_file::find::<false>(self, name, format, must_exist, all)
     }
 }
 
@@ -386,6 +416,7 @@ mod tests {
     fn creating_lookup_iterators_does_not_initialize_search() {
         let cpse = CPathSea::empty();
         let _paths = cpse.find_paths("plain.tex", FileFormat::TeX, false, true);
+        let _raw = cpse.find_raw_paths("plain", FileFormat::TeX, true, true);
         let _files = cpse.find_file_generic("plain", FileFormat::TeX, true, true);
         let _explicit = cpse.all_path_search(".", "plain.tex");
         assert!(cpse.paths[FileFormat::TeX as usize].get().is_none());

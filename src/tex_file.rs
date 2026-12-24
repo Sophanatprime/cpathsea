@@ -234,7 +234,7 @@ pub(crate) fn flag(cpse: &CPathSea, key: &str) -> bool {
     })
 }
 
-pub(crate) fn find<'a>(
+pub(crate) fn find<'a, const RESTORE_SPELLING: bool>(
     cpse: &'a CPathSea,
     name: &'a str,
     format: FileFormat,
@@ -266,13 +266,24 @@ pub(crate) fn find<'a>(
         );
         if known && !mapped {
             let retry = must_exist.then(|| name.clone());
-            let mut hits =
-                search_files::<true, _, _>(cpse, path, std::iter::once(name), false, all)
-                    .peekable();
+            let mut hits = search_files::<RESTORE_SPELLING, _, _>(
+                cpse,
+                path,
+                std::iter::once(name),
+                false,
+                all,
+            )
+            .peekable();
             if let Some(name) = retry {
                 if hits.peek().is_none() {
-                    hits = search_files::<true, _, _>(cpse, path, std::iter::once(name), true, all)
-                        .peekable();
+                    hits = search_files::<RESTORE_SPELLING, _, _>(
+                        cpse,
+                        path,
+                        std::iter::once(name),
+                        true,
+                        all,
+                    )
+                    .peekable();
                 }
             }
             return either::Either::Left(hits);
@@ -304,7 +315,7 @@ pub(crate) fn find<'a>(
             });
             std::iter::once(target).chain(aliases.into_iter().flatten().map(Cow::Owned))
         });
-        let hits = search_files::<true, _, _>(cpse, path, initial, false, all);
+        let hits = search_files::<RESTORE_SPELLING, _, _>(cpse, path, initial, false, all);
         either::Either::Right(Box::new(crate::path_search::or_else_empty(
             hits,
             move || {
@@ -315,7 +326,7 @@ pub(crate) fn find<'a>(
                         } else {
                             either::Either::Right(suffixed)
                         };
-                        search_files::<true, _, _>(cpse, path, retry, true, all)
+                        search_files::<RESTORE_SPELLING, _, _>(cpse, path, retry, true, all)
                     })
                     .into_iter()
                     .flatten()

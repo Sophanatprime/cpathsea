@@ -319,9 +319,9 @@ impl Hit {
         }
     }
 
-    fn indexed<const FORMAT: bool>(path: PathBuf) -> Option<Self> {
+    fn indexed<const RESTORE_SPELLING: bool>(path: PathBuf) -> Option<Self> {
         #[cfg(windows)]
-        if FORMAT {
+        if RESTORE_SPELLING {
             if let Some(file) = crate::filename::open_for_spelling(&path) {
                 if let Ok(metadata) = file.metadata() {
                     return metadata.is_file().then_some(Self {
@@ -334,9 +334,9 @@ impl Hit {
         path.is_file().then(|| Self::plain(path))
     }
 
-    fn into_path<const FORMAT: bool>(self) -> PathBuf {
+    fn into_path<const RESTORE_SPELLING: bool>(self) -> PathBuf {
         #[cfg(windows)]
-        if FORMAT {
+        if RESTORE_SPELLING {
             return crate::filename::long_path(self.path, self.file);
         }
         self.path
@@ -350,7 +350,7 @@ fn element_hits<'a>(
     hits.take(if all { usize::MAX } else { 1 })
 }
 
-fn search_element<'a, const FORMAT: bool, Names, Name>(
+fn search_element<'a, const RESTORE_SPELLING: bool, Names, Name>(
     cpse: &'a CPathSea,
     element: Cow<'a, str>,
     names: Names,
@@ -380,7 +380,7 @@ where
             names
                 .clone()
                 .flat_map(move |name| db.candidates(pattern.clone(), name))
-                .filter_map(Hit::indexed::<FORMAT>),
+                .filter_map(Hit::indexed::<RESTORE_SPELLING>),
         )
     } else {
         Either::Right(std::iter::empty())
@@ -527,7 +527,7 @@ where
     search_files::<false, _, _>(cpse, path, names, must_exist, all)
 }
 
-pub(crate) fn search_files<'a, const FORMAT: bool, Names, Name>(
+pub(crate) fn search_files<'a, const RESTORE_SPELLING: bool, Names, Name>(
     cpse: &'a CPathSea,
     path: &'a str,
     names: Names,
@@ -557,7 +557,7 @@ where
                 return Either::Left(std::iter::empty());
             }
             let lookup = move |element| {
-                search_element::<FORMAT, _, _>(
+                search_element::<RESTORE_SPELLING, _, _>(
                     cpse,
                     Cow::Borrowed(element),
                     relative.clone(),
@@ -570,7 +570,7 @@ where
             let results = elements.map(lookup).flatten();
             Either::Right(results)
         });
-        distinct(absolute.chain(relative), all).map(Hit::into_path::<FORMAT>)
+        distinct(absolute.chain(relative), all).map(Hit::into_path::<RESTORE_SPELLING>)
     })
 }
 

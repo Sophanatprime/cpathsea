@@ -246,6 +246,15 @@ fn database_order_aliases_and_recursion() {
             .build()
             .unwrap();
         let expected = [tree.0.join("z/tex/doc.tex"), tree.0.join("a/tex/doc.tex")];
+        assert!(instance
+            .find_raw_paths("doc", FileFormat::TeX, true, true)
+            .eq(expected.iter().map(|path| path.as_path())));
+        assert!(instance
+            .find_raw_paths("alias.tex", FileFormat::TeX, true, false)
+            .eq([expected[0].as_path()]));
+        assert!(instance
+            .find_raw_path("fresh.tex", FileFormat::TeX, true)
+            .is_none());
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
@@ -317,8 +326,8 @@ fn windows_path_tree(tag: &str) -> Tree {
 #[test]
 fn windows_format_hits_use_current_disk_spelling() {
     let tree = windows_path_tree("long-name");
-    tree.write("目录/First/Doc.tex", "");
-    tree.write("目录/Next/DOC.TEX", "");
+    tree.write("目录/First/Doc.tex", "first");
+    tree.write("目录/Next/DOC.TEX", "next");
     let path = format!("{0}/目录/first;{0}/目录/NEXT", tree.text());
     let instance = CPathSea::builder()
         .standalone()
@@ -336,6 +345,18 @@ fn windows_format_hits_use_current_disk_spelling() {
     assert!(all.next().unwrap().ends_with("/目录/First/Doc.tex"));
     assert!(all.next().unwrap().ends_with("/目录/Next/DOC.TEX"));
     assert!(all.next().is_none());
+
+    let first = instance
+        .find_raw_path("doc", FileFormat::TeX, true)
+        .unwrap();
+    assert!(first.ends_with("目录/first/doc.tex"));
+    assert_eq!(fs::read_to_string(&first).unwrap(), "first");
+    let mut paths = instance.find_raw_paths("doc", FileFormat::TeX, true, true);
+    assert_eq!(paths.next(), Some(first));
+    let next = paths.next().unwrap();
+    assert!(next.ends_with("目录/NEXT/doc.tex"));
+    assert_eq!(fs::read_to_string(next).unwrap(), "next");
+    assert!(paths.next().is_none());
 
     let mut raw =
         cpathsea::path_search::search_expanded_path(&instance, &path, "doc.tex", true, true);
@@ -388,11 +409,18 @@ fn windows_indexed_hits_validate_before_selecting_and_preserve_raw_search() {
             Some(&first)
         );
         fs::rename(&first, &renamed).unwrap();
+        assert!(tex
+            .find_raw_paths("doc.tex", FileFormat::TeX, false, true)
+            .eq([first.as_path(), last.as_path()]));
         assert_eq!(tex.path_search(&path, "doc.tex", false), Some(first));
         assert!(tex
             .find_paths("doc.tex", FileFormat::TeX, false, true)
             .eq([renamed.clone(), last.clone()]));
         fs::remove_file(renamed).unwrap();
+        assert_eq!(
+            tex.find_raw_path("doc.tex", FileFormat::TeX, true).as_ref(),
+            Some(&last)
+        );
         assert_eq!(tex.find_path("doc.tex", FileFormat::TeX, true), Some(last));
     }
 }
@@ -440,6 +468,9 @@ fn windows_short_names_and_mixed_case_expand_to_disk_spelling() {
         tex.find_file(&short, FileFormat::TeX, false),
         Some(expected)
     );
+    let raw = tex.find_raw_path(&short, FileFormat::TeX, false).unwrap();
+    assert_eq!(raw, std::path::Path::new(&short));
+    fs::File::open(raw).unwrap();
 }
 
 #[cfg(windows)]
@@ -676,6 +707,13 @@ fn stale_index_and_disk_fallback() {
     assert!(instance
         .find_file("fresh.tex", FileFormat::TeX, false)
         .is_none());
+    assert!(instance
+        .find_raw_path("fresh.tex", FileFormat::TeX, false)
+        .is_none());
+    assert_eq!(
+        instance.find_raw_path("fresh.tex", FileFormat::TeX, true),
+        Some(tree.0.join("fresh.tex"))
+    );
     assert!(instance
         .find_file("fresh.tex", FileFormat::TeX, true)
         .is_some());
