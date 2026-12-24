@@ -6,9 +6,13 @@ paths, and searches by file format. The workspace also includes `cpsewhich`, a
 command-line program with options based on `kpsewhich`.
 
 It does not need to start TeX programs or load a TeX Live DLL. A single process
-can create separate contexts for separate installations. Unicode file names
-are passed to the operating system as paths; configuration and index files
-must be UTF-8. The library uses the LGPL 2.1-or-later license.
+can create separate contexts for separate installations. Unlike kpathsea,
+cpathsea is thread-safe: a `CPathSea` instance can be shared for concurrent
+lookups. It also supports Unicode file names and uses native operating-system
+paths rather than treating paths as encoded byte strings. Configuration and
+index text must be UTF-8; file names are passed to the operating system without
+lossy conversion or Unicode normalization. The library uses the LGPL
+2.1-or-later license.
 
 ## Start with a context
 

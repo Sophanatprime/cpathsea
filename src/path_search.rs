@@ -343,18 +343,11 @@ impl Hit {
     }
 }
 
-type ElementHits<'a> = Either<std::iter::Once<Hit>, Box<dyn Iterator<Item = Hit> + Send + 'a>>;
-
 fn element_hits<'a>(
-    mut hits: impl Iterator<Item = Hit> + Send + 'a,
+    hits: impl Iterator<Item = Hit> + Send + 'a,
     all: bool,
-) -> Option<ElementHits<'a>> {
-    let first = std::iter::once(hits.next()?);
-    Some(if all {
-        Either::Right(Box::new(first.chain(hits)))
-    } else {
-        Either::Left(first)
-    })
+) -> impl Iterator<Item = Hit> + Send + 'a {
+    hits.take(if all { usize::MAX } else { 1 })
 }
 
 fn search_element<'a, const FORMAT: bool, Names, Name>(
@@ -364,7 +357,7 @@ fn search_element<'a, const FORMAT: bool, Names, Name>(
     must_exist: bool,
     casefold: bool,
     all: bool,
-) -> Option<ElementHits<'a>>
+) -> impl Iterator<Item = Hit> + Send + 'a
 where
     Names: Iterator<Item = Name> + Clone + Send + 'a,
     Name: AsRef<str> + Send + 'a,
@@ -381,19 +374,18 @@ where
     };
     let db = cpse.database();
     let covered = db.covers(&elt);
-    if covered {
+    let indexed = if covered {
         let pattern = elt.clone();
-        let indexed = names
-            .clone()
-            .flat_map(move |name| db.candidates(pattern.clone(), name))
-            .filter_map(Hit::indexed::<FORMAT>);
-        if let Some(hits) = element_hits(indexed, all) {
-            return Some(hits);
-        }
-    }
-    if db_only || elt.is_empty() || (covered && !must_exist) {
-        return None;
-    }
+        Either::Left(
+            names
+                .clone()
+                .flat_map(move |name| db.candidates(pattern.clone(), name))
+                .filter_map(Hit::indexed::<FORMAT>),
+        )
+    } else {
+        Either::Right(std::iter::empty())
+    };
+    let disk_allowed = !db_only && !elt.is_empty() && (!covered || must_exist);
     let disk = move |fold| {
         let names = names.clone();
         let elt = elt.clone();
@@ -410,13 +402,18 @@ where
             })
         })
     };
-    element_hits(disk(false), all).or_else(|| {
-        if casefold {
-            element_hits(disk(true), all)
-        } else {
-            None
-        }
-    })
+    let disk = if !disk_allowed {
+        Either::Left(std::iter::empty())
+    } else {
+        Either::Right(or_else_empty(disk(false), move || {
+            if casefold {
+                Either::Right(disk(true))
+            } else {
+                Either::Left(std::iter::empty())
+            }
+        }))
+    };
+    element_hits(or_else_empty(indexed, || disk), all)
 }
 
 /// CLI-style UTF-8 lookup: enumerate existing directories in a brace-expanded list
@@ -448,8 +445,6 @@ pub fn search_expanded_path<'a>(
                 casefold,
                 all,
             )
-            .into_iter()
-            .flatten()
         });
         Either::Right(distinct(results, all).map(|hit| hit.path))
     })
@@ -572,7 +567,7 @@ where
                 )
             };
             let elements = PathElement::new(path, false);
-            let results = elements.filter_map(lookup).flatten();
+            let results = elements.map(lookup).flatten();
             Either::Right(results)
         });
         distinct(absolute.chain(relative), all).map(Hit::into_path::<FORMAT>)

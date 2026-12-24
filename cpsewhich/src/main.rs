@@ -16,6 +16,7 @@ use cpathsea::{
     variable::{var_expand, var_value},
     CPathSea, FileFormat,
 };
+use either::Either;
 use options::{last, values};
 use std::{
     io::{self, BufRead, Write},
@@ -33,9 +34,9 @@ struct Lookup<'a> {
 }
 
 impl Lookup<'_> {
-    fn find<'a>(&'a self, name: &'a str) -> Box<dyn Iterator<Item = String> + 'a> {
+    fn find<'a>(&'a self, name: &'a str) -> impl Iterator<Item = String> + 'a {
         if let Some(path) = &self.path {
-            return Box::new(search_expanded_path(
+            return Either::Left(search_expanded_path(
                 self.cpse,
                 path,
                 name,
@@ -64,17 +65,19 @@ impl Lookup<'_> {
                 .ok()
                 .filter(|&value| value != 0)
                 .unwrap_or(self.dpi);
-            return Box::new(
+            return Either::Right(Either::Left(
                 self.cpse
                     .find_glyph(font, dpi, format)
                     .and_then(|glyph| output(&glyph.path))
                     .into_iter(),
-            );
+            ));
         }
-        Box::new(
-            self.cpse
-                .find_file_generic(name, format, self.must_exist, self.all),
-        )
+        Either::Right(Either::Right(self.cpse.find_file_generic(
+            name,
+            format,
+            self.must_exist,
+            self.all,
+        )))
     }
 
     fn print(&self, name: &str, out: &mut impl Write) -> io::Result<usize> {
