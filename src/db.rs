@@ -23,7 +23,7 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>.  */
 
 use compact_str::CompactString;
-use foldhash::HashMap;
+use foldhash::{HashMap, HashSet};
 use std::fs;
 use std::sync::Arc;
 
@@ -61,6 +61,7 @@ pub const ALIAS_NAME: &str = "aliases";
 /// active index with [`CPathSea::path_db`].
 pub struct DbPaths {
     entries: Vec<(Arc<String>, String)>,
+    child_directories: HashMap<Arc<String>, HashSet<String>>,
     shards: Vec<NameIndex>,
 }
 
@@ -83,6 +84,7 @@ impl Default for DbPaths {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            child_directories: HashMap::default(),
             shards: vec![NameIndex::default()],
         }
     }
@@ -114,10 +116,7 @@ impl DbPaths {
         self.add(Arc::new(dir.as_ref().to_owned()), filename.as_ref());
     }
     fn add(&mut self, dir: Arc<String>, filename: &str) {
-        let name = key(filename, cfg!(windows));
-        let shard = shard_for(&name, self.shards.len());
-        self.shards[shard].insert(self.entries.len(), name.as_ref().into());
-        self.entries.push((dir, filename.to_owned()));
+        add_record(&mut self.entries, &mut self.shards, dir, filename);
     }
     fn lookup(&self, name: &str) -> impl Iterator<Item = (&str, &str)> {
         let name = key(name, cfg!(windows));
@@ -138,12 +137,71 @@ impl DbPaths {
     pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
         self.entries.iter().map(|(dir, file)| (dir.as_ref(), file))
     }
+
+    /// Borrow indexed file basenames in database order, without checking the filesystem.
+    /// Directory entries identified by a corresponding `ls-R` directory section are
+    /// excluded. Each file record yields one name, including duplicates. For example,
+    /// if both `latex/base/article.cls` and `latex-dev/base/article.cls` are indexed,
+    /// the iterator yields `article.cls` twice.
+    ///
+    /// [`CPathSea::path_db`] may load `ls-R` on first access. Iterating over the
+    /// loaded index performs no disk I/O.
+    pub fn file_names(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter_map(|entry| self.file_name(entry))
+    }
+
+    fn file_name<'a>(&self, (dir, filename): &'a (Arc<String>, String)) -> Option<&'a str> {
+        (!self
+            .child_directories
+            .get(dir)
+            .is_some_and(|children| children.contains(filename)))
+        .then_some(filename.as_str())
+    }
+
     #[cfg(feature = "parallel")]
     /// Indexed parallel counterpart of [`Self::iter`], independent of the search switch.
     pub fn par_iter(&self) -> impl IndexedParallelIterator<Item = (&String, &String)> {
         self.entries
             .par_iter()
             .map(|(dir, file)| (dir.as_ref(), file))
+    }
+
+    #[cfg(feature = "parallel")]
+    /// Parallel counterpart of [`Self::file_names`], independent of the search switch.
+    /// Collecting into a `Vec` preserves database order, including duplicates.
+    pub fn par_file_names(&self) -> impl ParallelIterator<Item = &str> {
+        self.entries
+            .par_iter()
+            .filter_map(|entry| self.file_name(entry))
+    }
+}
+
+fn add_record(
+    entries: &mut Vec<(Arc<String>, String)>,
+    shards: &mut [NameIndex],
+    dir: Arc<String>,
+    filename: &str,
+) {
+    let name = key(filename, cfg!(windows));
+    let shard = shard_for(&name, shards.len());
+    shards[shard].insert(entries.len(), name.as_ref().into());
+    entries.push((dir, filename.to_owned()));
+}
+
+fn add_directory_entry(directories: &mut HashMap<Arc<String>, HashSet<String>>, path: &str) {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let Some(separator) = path.rfind('/') else {
+        return;
+    };
+    let parent = Arc::new(path[..=separator].to_owned());
+    let name = &path[separator + 1..];
+    if !name.is_empty() {
+        directories
+            .entry(parent)
+            .or_default()
+            .insert(name.to_owned());
     }
 }
 
@@ -347,6 +405,7 @@ fn ignore_dir_p(dirname: &str) -> bool {
 fn parse_records(
     text: &str,
     top_dir: &str,
+    mut emit_directory: impl FnMut(&str),
     mut emit: impl FnMut(Arc<String>, &str),
 ) -> (usize, usize) {
     let mut dir_count = 0usize;
@@ -355,11 +414,6 @@ fn parse_records(
     for line in text.lines() {
         if line.ends_with(':') && is_absolute_p(line, true) {
             let dir = &line[..line.len() - 1];
-            if ignore_dir_p(dir) {
-                curr_dir = None;
-                ignore_dir_count += 1;
-                continue;
-            }
             let mut path = if let Some(relative) = dir.strip_prefix("./") {
                 format!("{top_dir}{relative}")
             } else {
@@ -367,6 +421,12 @@ fn parse_records(
             };
             if !path.ends_with('/') {
                 path.push('/');
+            }
+            emit_directory(&path);
+            if ignore_dir_p(dir) {
+                curr_dir = None;
+                ignore_dir_count += 1;
+                continue;
             }
             curr_dir = Some(Arc::new(path));
             dir_count += 1;
@@ -429,7 +489,17 @@ impl DbPaths {
         for shard in &mut self.shards {
             shard.index.reserve(per_shard);
         }
-        parse_records(text, top_dir, |dir, name| self.add(dir, name))
+        let (entries, shards, child_directories) = (
+            &mut self.entries,
+            &mut self.shards,
+            &mut self.child_directories,
+        );
+        parse_records(
+            text,
+            top_dir,
+            |path| add_directory_entry(child_directories, path),
+            |dir, name| add_record(entries, shards, dir, name),
+        )
     }
 
     #[cfg(feature = "parallel")]
@@ -462,21 +532,33 @@ impl DbPaths {
                 let mut rows = Vec::with_capacity(estimate);
                 let mut buckets: [Vec<_>; SHARDS] =
                     std::array::from_fn(|_| Vec::with_capacity(estimate / SHARDS));
-                let stats = parse_records(block, top_dir, |dir, filename| {
-                    let name = key(filename, cfg!(windows));
-                    buckets[shard_for(&name, SHARDS)].push(rows.len());
-                    rows.push((dir, filename.to_owned()));
-                });
-                (rows, buckets, stats)
+                let mut directories = HashMap::default();
+                let stats = parse_records(
+                    block,
+                    top_dir,
+                    |path| add_directory_entry(&mut directories, path),
+                    |dir, filename| {
+                        let name = key(filename, cfg!(windows));
+                        buckets[shard_for(&name, SHARDS)].push(rows.len());
+                        rows.push((dir, filename.to_owned()));
+                    },
+                );
+                (rows, buckets, stats, directories)
             })
             .collect();
         let mut counts = (0, 0);
         let mut parts = Vec::with_capacity(chunks.len());
-        for (mut rows, buckets, (dirs, ignored)) in chunks {
+        for (mut rows, buckets, (dirs, ignored), directories) in chunks {
             counts.0 += dirs;
             counts.1 += ignored;
             parts.push((self.entries.len(), buckets));
             self.entries.append(&mut rows);
+            for (parent, children) in directories {
+                self.child_directories
+                    .entry(parent)
+                    .or_default()
+                    .extend(children);
+            }
         }
         self.shards
             .par_iter_mut()
@@ -719,12 +801,45 @@ impl Db {
 mod tests {
     use super::*;
 
+    #[test]
+    fn file_name_iterators_borrow_database_basenames_in_order() {
+        let mut paths = DbPaths::new();
+        paths.insert("missing/first", "article.cls");
+        paths.insert("missing/second", "unicode-字体.sty");
+        paths.insert("missing/third", "article.cls");
+
+        let expected = ["article.cls", "unicode-字体.sty", "article.cls"];
+        assert!(paths.file_names().eq(expected));
+        #[cfg(feature = "parallel")]
+        assert_eq!(paths.par_file_names().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn file_name_iterators_skip_directory_records_without_disk_access() {
+        let mut paths = DbPaths::new();
+        let (directories, ignored) = paths.load(
+            "./:\nsubdir\nfile.tex\n.hidden\n./subdir:\nchild.tex\n./other:\nsubdir\n./.hidden:\nsecret.tex\n",
+            "root/",
+            false,
+        );
+
+        assert_eq!((directories, ignored), (3, 1));
+        assert_eq!(paths.len(), 5);
+        let expected = ["file.tex", "child.tex", "subdir"];
+        assert!(paths.file_names().eq(expected));
+        #[cfg(feature = "parallel")]
+        assert_eq!(paths.par_file_names().collect::<Vec<_>>(), expected);
+        assert_eq!(paths.lookup("subdir").count(), 2);
+    }
+
     #[cfg(feature = "parallel")]
     fn assert_same_paths(serial: &DbPaths, parallel: &DbPaths) {
         assert_eq!(serial.len(), parallel.len());
         for (id, (expected, actual)) in serial.iter().zip(parallel.iter()).enumerate() {
             assert_eq!(actual, expected, "record {id}");
         }
+        assert_eq!(serial.child_directories, parallel.child_directories);
+        assert!(serial.file_names().eq(parallel.file_names()));
         let [reference] = serial.shards.as_slice() else {
             panic!("expected serial index")
         };
@@ -788,6 +903,8 @@ mod tests {
             let parallel = pool.install(|| load(true));
             assert_eq!(parallel.db().shards.len() > 1, threads > 1);
             assert_same_paths(serial.db(), parallel.db());
+            let names = pool.install(|| parallel.db().par_file_names().collect::<Vec<_>>());
+            assert!(serial.db().file_names().eq(names), "{threads} threads");
             assert_eq!(serial.alias_db().0, parallel.alias_db().0);
             assert_eq!(serial.db_dir_list().0, parallel.db_dir_list().0);
         }
