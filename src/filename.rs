@@ -31,6 +31,16 @@ pub(crate) fn key(value: &str, fold: bool) -> std::borrow::Cow<'_, str> {
     }
 }
 
+pub(crate) fn equal(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.is_ascii() && right.is_ascii() {
+        return cfg!(windows) && left.eq_ignore_ascii_case(right);
+    }
+    key(left, cfg!(windows)) == key(right, cfg!(windows))
+}
+
 #[cfg(windows)]
 pub(crate) fn long_path(
     path: std::path::PathBuf,

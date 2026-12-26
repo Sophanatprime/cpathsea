@@ -87,7 +87,7 @@ pub use cnf::{cnf_get, cnf_line_env_program_name};
 pub use config::{resolve_tex_environment, Builder};
 pub use cpathsea::CPathSea;
 pub use expand::{brace_expand, default_expand, expand, path_expand, tilde_expand};
-pub use path_search::{is_absolute_p, readable_file, PathElement, PathSearcher};
+pub use path_search::{is_absolute_p, path_list_matches, readable_file, PathElement, PathSearcher};
 pub use security::{FileSecurity, SecurityType};
 pub use tex_file::{format_paths, init_format, init_format_return_varlist};
 pub use tex_glyph::{bitmap_tolerance, magstep_fix, GlyphFile, GlyphSource};

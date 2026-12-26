@@ -31,6 +31,7 @@ discovery mode, see [BUILDER.md](BUILDER.md).
 | `brace_expand(path)` | 展开变量、嵌套花括号和各项的 `~`，最后应用 `KPSE_DOT`；保留 `!!`、`//` 和不存在的目录 |
 | `element_dirs(element)` | 惰性枚举一个已展开元素对应的真实目录；不要传列表或 `!!` 前缀 |
 | `path_expand(path)` | 在花括号展开后去掉 `!!`、遍历 `//`，只返回现存目录；适合展示，不适合作为数据库限定搜索的输入 |
+| `cpathsea::path_list_matches(target, patterns)` | 纯路径判断，匹配目标本身或直接父目录；支持嵌套花括号和 `//`，不需要实例、不访问磁盘、不展开变量和 `~` |
 
 **按格式查找**用 `find_path` / `find_paths`，自动选择搜索列表和后缀，并在 Windows 尝试还原磁盘实际拼写。若路径只交给 `File::open` 等 OS API、不需要还原大小写或长文件名，用 `find_raw_path` / `find_raw_paths`；格式、顺序和迭代器惰性不变。`open_file` 内部也用此快速入口。**自定义列表**用 `path_search` / `all_path_search`，传入 `brace_expand` 的结果，不自动追加后缀。需要多个候选名时用 `path_search_list`。`find_file` / `find_file_generic` 是 UTF-8 输出版本。
 

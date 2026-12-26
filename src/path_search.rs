@@ -22,7 +22,8 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
-use crate::filename::key;
+use crate::expand::expand_braces;
+use crate::filename::{equal, key};
 use std::path::{Path, PathBuf};
 
 use either::Either;
@@ -100,6 +101,125 @@ impl<'p> Iterator for PathComponents<'p> {
             }
         }
     }
+}
+
+pub(crate) fn is_match(file_dir: &str, path_elt: &str) -> bool {
+    matches_components::<false>(PathComponents::new(file_dir), PathComponents::new(path_elt))
+}
+
+fn matches_components<'target, 'pattern, const INCLUDE_CHILD: bool>(
+    mut target: impl Iterator<Item = PathComponent<'target>> + Clone,
+    mut pattern: impl Iterator<Item = PathComponent<'pattern>> + Clone,
+) -> bool {
+    let mut wildcard = None;
+    let mut retry = target.clone();
+    loop {
+        let expected = pattern.next();
+        if expected == Some(PathComponent::Sub) {
+            wildcard = Some(pattern.clone());
+            retry = target.clone();
+            continue;
+        }
+        match (target.next(), expected) {
+            (None, None) => return true,
+            (Some(PathComponent::Normal(_)), None)
+                if INCLUDE_CHILD && target.clone().next().is_none() =>
+            {
+                return true;
+            }
+            (Some(PathComponent::Root), Some(PathComponent::Root)) => continue,
+            (Some(PathComponent::Normal(left)), Some(PathComponent::Normal(right)))
+                if equal(left, right) =>
+            {
+                continue
+            }
+            _ => {
+                let Some(rest) = &wildcard else { return false };
+                if retry.next().is_none() {
+                    return false;
+                }
+                target = retry.clone();
+                pattern = rest.clone();
+            }
+        }
+    }
+}
+
+fn slashify(path: &str) -> Cow<'_, str> {
+    if cfg!(windows) && path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+fn split_match_root(path: &str) -> (&str, bool, &str) {
+    #[cfg(windows)]
+    let prefix_len = match Path::new(path).components().next() {
+        Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().len(),
+        _ => 0,
+    };
+    #[cfg(not(windows))]
+    let prefix_len = 0;
+    let (prefix, rest) = path.split_at(prefix_len);
+    (
+        prefix,
+        Path::new(path).has_root(),
+        rest.trim_start_matches('/'),
+    )
+}
+
+/// Test whether a literal path matches a TeX path list, without filesystem I/O.
+///
+/// An element can match `target` itself or its direct parent. Nested braces and
+/// `//` (zero or more components after a path component) are supported. Empty
+/// elements and `!!` flags are ignored. Use `;` between elements (`:` also works
+/// outside Windows). Variables and `~` are not expanded.
+///
+/// This is a lexical test: `.` components are ignored, but `..` and symbolic
+/// links are not resolved. Relative paths are not made absolute. Windows accepts
+/// both separators and compares without regard to case. This is not a test of
+/// filesystem containment or existence.
+///
+/// ```
+/// use cpathsea::path_list_matches;
+/// assert!(path_list_matches("/a/b/c", "/a/b"));
+/// assert!(path_list_matches("/a/b/c", "/a/{x,b/c}"));
+/// assert!(path_list_matches("/a/b/c/d", "/a//c"));
+/// assert!(!path_list_matches("/a/b/c/d", "/a/b"));
+/// ```
+pub fn path_list_matches(target: &str, patterns: &str) -> bool {
+    if target.is_empty() {
+        return false;
+    }
+    let target = slashify(target);
+    let (target_prefix, target_rooted, target_body) = split_match_root(&target);
+    let target_components = PathComponents::new(target_body)
+        .filter(|part| !matches!(part, PathComponent::Sub | PathComponent::Normal(".")));
+    let matches = |element: &str| {
+        let element = element.strip_prefix("!!").unwrap_or(element);
+        if element.is_empty() {
+            return false;
+        }
+        let element = slashify(element);
+        let (prefix, rooted, body) = split_match_root(&element);
+        target_rooted == rooted
+            && equal(target_prefix, prefix)
+            && matches_components::<true>(
+                target_components.clone(),
+                PathComponents::new(body).filter(|part| *part != PathComponent::Normal(".")),
+            )
+    };
+    PathElement::new(patterns, false).any(|element| {
+        if element
+            .bytes()
+            .any(|byte| byte == b'{' || crate::is_brace_sep(byte))
+        {
+            expand_braces(element).iter().any(|item| matches(item))
+        } else {
+            matches(element)
+        }
+    })
 }
 
 /// Borrow elements of a TeX search list without expanding them. Separators
@@ -594,6 +714,65 @@ fn distinct(results: impl Iterator<Item = Hit>, all: bool) -> impl Iterator<Item
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_list_matches_exact_paths_and_direct_children() {
+        assert!(path_list_matches("/a/b/c.tex", "/a/b/c.tex"));
+        assert!(path_list_matches("/a/b/c.tex", "/a/b/"));
+        assert!(path_list_matches("/a/b/c", "/a/b"));
+        assert!(path_list_matches("/a//b/./c", "/a/b"));
+        assert!(path_list_matches("/a", "/"));
+        assert!(path_list_matches("a", "."));
+        assert!(!path_list_matches("/a/b/c", "/a"));
+        assert!(!path_list_matches("/a/bb/c", "/a/b"));
+        assert!(!path_list_matches("/a/b", "a/b"));
+        assert!(!path_list_matches("a/b", "!!;;"));
+        assert!(!path_list_matches("", "."));
+    }
+
+    #[test]
+    fn empty_alternative_can_form_a_recursive_separator() {
+        for target in ["a/c", "a/b/c"] {
+            assert!(path_list_matches(target, "a/{b,}/c"));
+            assert!(path_list_matches(target, "a/{b/,}c"));
+        }
+        assert!(path_list_matches("a/x/y/c", "a/{b,}/c"));
+        assert!(!path_list_matches("a/x/y/c", "a/{b/,}c"));
+    }
+
+    #[test]
+    fn path_list_matches_nested_alternatives_and_recursive_components() {
+        let patterns = "/other;!!/树/{missing,b/{x,y}//tex,c/yes.cls}";
+        assert!(path_list_matches("/树/b/y/tex", patterns));
+        assert!(path_list_matches("/树/b/y/deep/tex/article.cls", patterns));
+        assert!(path_list_matches("/树/c/yes.cls", patterns));
+        assert!(path_list_matches("/a/b/c/d", "/a/b//"));
+        assert!(path_list_matches("/a/x/b/y/end", "/a//b//end"));
+        assert!(!path_list_matches("/树/b/z/deep/tex/article.cls", patterns));
+        assert!(!path_list_matches("/树/b/y/tex/deep/article.cls", patterns));
+        assert!(!path_list_matches("/a/b/c", "$ROOT//;~/b//"));
+    }
+
+    #[test]
+    fn path_list_matches_uses_platform_path_rules() {
+        assert_eq!(path_list_matches("/a/Ä/B", "/a/ä"), cfg!(windows));
+        #[cfg(windows)]
+        {
+            assert!(path_list_matches(r"C:\TeX\pkg\x.sty", "c:/tex//"));
+            assert!(!path_list_matches("C:/tex/x.sty", "C:tex"));
+            assert!(!path_list_matches("C:/tex/x.sty", "D:/tex//"));
+            assert!(path_list_matches(
+                r"\\server\share\tex\x.sty",
+                "//SERVER/share/tex"
+            ));
+            assert!(!path_list_matches(
+                r"\\server\other\tex\x.sty",
+                "//server/share/tex"
+            ));
+        }
+        #[cfg(not(windows))]
+        assert!(path_list_matches("/tex/x.sty", "/other:/tex"));
+    }
 
     #[test]
     fn element() {

@@ -38,10 +38,9 @@ use rayon::prelude::*;
 use same_file::is_same_file;
 
 use crate::elt_dirs::element_dirs;
-use crate::filename::key;
+use crate::filename::{equal, key};
 use crate::path_search::is_absolute_p;
-use crate::path_search::PathComponent;
-use crate::path_search::PathComponents;
+use crate::path_search::is_match;
 use crate::path_search::PathElement;
 use crate::tex_file::init_format;
 use crate::types::*;
@@ -803,49 +802,6 @@ pub(crate) fn init_db(cpse: &CPathSea) -> Db {
     }
     db.path_db.mark_directories();
     db
-}
-
-fn equal(left: &str, right: &str) -> bool {
-    if left == right {
-        return true;
-    }
-    if left.is_ascii() && right.is_ascii() {
-        return cfg!(windows) && left.eq_ignore_ascii_case(right);
-    }
-    key(left, cfg!(windows)) == key(right, cfg!(windows))
-}
-
-fn is_match(file_dir: &str, path_elt: &str) -> bool {
-    let mut files = PathComponents::new(file_dir);
-    let mut pattern = PathComponents::new(path_elt);
-    let mut wildcard = None;
-    let mut retry = files.clone();
-    loop {
-        let expected = pattern.next();
-        if expected == Some(PathComponent::Sub) {
-            wildcard = Some(pattern.clone());
-            retry = files.clone();
-            continue;
-        }
-        let actual = files.next();
-        match (actual, expected) {
-            (None, None) => return true,
-            (Some(PathComponent::Root), Some(PathComponent::Root)) => continue,
-            (Some(PathComponent::Normal(left)), Some(PathComponent::Normal(right)))
-                if equal(left, right) =>
-            {
-                continue
-            }
-            _ => {
-                let Some(rest) = &wildcard else { return false };
-                if retry.next().is_none() {
-                    return false;
-                }
-                files = retry.clone();
-                pattern = rest.clone();
-            }
-        }
-    }
 }
 
 impl Db {

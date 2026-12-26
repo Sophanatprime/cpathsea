@@ -116,7 +116,7 @@ pub fn expand<'s>(cpse: &CPathSea, s: &'s str) -> Cow<'s, str> {
     }
 }
 
-fn brace_expand_1(_cpse: &CPathSea, path: &str) -> Vec<String> {
+pub(crate) fn expand_braces(path: &str) -> Vec<String> {
     fn parse(text: &str, index: &mut usize, depth: usize) -> Option<Vec<String>> {
         if depth > 128 {
             return None;
@@ -170,7 +170,7 @@ fn brace_expand_1(_cpse: &CPathSea, path: &str) -> Vec<String> {
 pub fn brace_expand(cpse: &CPathSea, path: &str) -> String {
     fn append(cpse: &CPathSea, path: &str, output: &mut String, depth: usize) {
         for elt in PathElement::new(path, true) {
-            for item in brace_expand_1(cpse, elt) {
+            for item in expand_braces(elt) {
                 let expanded = expand(cpse, &item);
                 if expanded != item && depth < 64 {
                     append(cpse, &expanded, output, depth + 1);
@@ -334,12 +334,12 @@ mod tests {
     fn test_brace_expand() {
         let s = "ab/{cd,ef/{gh,${ij}}/kl}/mn";
         assert_eq!(
-            &brace_expand_1(&CPathSea::default(), s),
+            &expand_braces(s),
             &["ab/cd/mn", "ab/ef/gh/kl/mn", "ab/ef/${ij}/kl/mn",]
         );
         let s = "ab/{cd,ef/{gh,${ij},}/kl,}/mn";
         assert_eq!(
-            &brace_expand_1(&CPathSea::default(), s),
+            &expand_braces(s),
             &[
                 "ab/cd/mn",
                 "ab/ef/gh/kl/mn",
