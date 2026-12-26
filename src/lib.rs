@@ -56,43 +56,30 @@ along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
 #![warn(missing_docs)]
 
-/// Configuration file keys, raw values and command-line assignments.
-pub mod cnf;
+mod cnf;
 mod config;
-/// Search context and UTF-8 result iterator. [`CPathSea`] is also exported at the crate root.
-pub mod cpathsea;
+mod cpathsea;
 /// Ordered filename indexes (`ls-R`), database roots and filename aliases.
 pub mod db;
 mod elt_dirs;
-/// Expansion stages for names, search lists and existing directories.
-pub mod expand;
-pub(crate) mod filename;
+mod expand;
+mod filename;
 mod fontmap;
-/// Format names, inference and help text shared by command-line clients.
+/// Format inference, output formatting and search policies used by `cpsewhich`.
 pub mod kpsewhich;
-/// Path-list parsing and explicit searches without format-specific suffixes.
-pub mod path_search;
-/// Input and output filename policies. Searches do not apply these automatically.
-pub mod security;
-/// Format-specific search paths, variable names and suffix handling.
-pub mod tex_file;
-/// Lookup of existing PK and GF bitmap fonts, including resolution fallbacks.
-pub mod tex_glyph;
-/// File formats, diagnostics and shared data types.
-pub mod types;
-/// Effective variable values and recursive substitution in arbitrary text.
-pub mod variable;
+mod path_search;
+mod security;
+mod tex_file;
+mod tex_glyph;
+mod types;
+mod variable;
 
-pub use cnf::{cnf_get, cnf_line_env_program_name};
 pub use config::{resolve_tex_environment, Builder};
 pub use cpathsea::CPathSea;
-pub use expand::{brace_expand, default_expand, expand, path_expand, tilde_expand};
 pub use path_search::{is_absolute_p, path_list_matches, readable_file, PathElement, PathSearcher};
 pub use security::{FileSecurity, SecurityType};
-pub use tex_file::{format_paths, init_format, init_format_return_varlist};
 pub use tex_glyph::{bitmap_tolerance, magstep_fix, GlyphFile, GlyphSource};
-pub use types::{Error, FileFormat};
-pub use variable::{var_expand, var_value};
+pub use types::{Cnf, DebugKinds, Error, FileFormat};
 
 #[inline]
 pub(crate) fn home_dir(user: Option<&str>) -> Option<String> {

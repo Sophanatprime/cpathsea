@@ -21,7 +21,6 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public
 License along with this library; if not, see <https://www.gnu.org/licenses/>. */
 
-use crate::expand::expand;
 use crate::types::DebugKinds;
 use crate::{is_var_begin_delimiter, is_var_char, is_var_end_delimiter, is_var_start, CPathSea};
 use std::borrow::Cow;
@@ -52,7 +51,19 @@ impl CPathSea {
     /// empty path elements or recursive directories. Use [`Self::init_format`]
     /// for the actual search list of a format.
     pub fn var_value(&self, var: &str) -> Option<String> {
-        var_value(self, var)
+        let result = environment(self, var, true)
+            .or_else(|| self.cnf_get(var).map(Cow::Borrowed))
+            .map(|value| {
+                if value.contains('$') {
+                    self.expand(&value).into_owned()
+                } else {
+                    self.tilde_expand(value).into_owned()
+                }
+            });
+        if self.debug.contains(DebugKinds::VARS) {
+            log::debug!("variable {var} = {result:?}");
+        }
+        result
     }
 
     /// Substitute `$NAME` and `${NAME}` recursively in text, not a bare key.
@@ -70,31 +81,8 @@ impl CPathSea {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn var_expand(&self, text: &str) -> String {
-        var_expand(self, text)
+        expand_inner(self, text, &mut Vec::new())
     }
-}
-
-/// Look up a bare key with overrides and expand its value. See [`CPathSea::var_value`].
-pub fn var_value(cpse: &CPathSea, var: &str) -> Option<String> {
-    let result = environment(cpse, var, true)
-        .or_else(|| cpse.cnf_get(var).map(Cow::Borrowed))
-        .map(|value| {
-            if value.contains('$') {
-                expand(cpse, &value).into_owned()
-            } else {
-                cpse.tilde_expand(value).into_owned()
-            }
-        });
-    if cpse.debug.contains(DebugKinds::VARS) {
-        log::debug!("variable {var} = {result:?}");
-    }
-    result
-}
-
-/// Substitute references in text, preserving unknown `$NAME` but not `${NAME}`.
-/// See [`CPathSea::var_expand`] for precedence and examples.
-pub fn var_expand(cpse: &CPathSea, s: &str) -> String {
-    expand_inner(cpse, s, &mut Vec::new())
 }
 
 fn expand_inner(cpse: &CPathSea, s: &str, stack: &mut Vec<String>) -> String {
@@ -122,7 +110,7 @@ fn expand_inner(cpse: &CPathSea, s: &str, stack: &mut Vec<String>) -> String {
         } else {
             value
         };
-        output.push_str(&crate::expand::tilde_expand(cpse, nested));
+        output.push_str(&cpse.tilde_expand(nested));
         true
     };
     let mut chars = s.chars().peekable();
@@ -219,29 +207,29 @@ mod tests {
                 .unwrap(),
         );
         let handle = |cpse: &CPathSea| {
-            assert_eq!(&var_expand(cpse, "a"), "a");
-            assert_eq!(&var_expand(cpse, "$FOO"), "$FOO");
-            assert_eq!(&var_expand(cpse, "${FOO}"), "");
-            assert_eq!(&var_expand(cpse, "a$FOO"), "a$FOO");
-            assert_eq!(&var_expand(cpse, "a${FOO}"), "a");
-            assert_eq!(&var_expand(cpse, "$FOO a"), "$FOO a");
-            assert_eq!(&var_expand(cpse, "${FOO} a"), " a");
-            assert_eq!(&var_expand(cpse, "a$FOO b"), "a$FOO b");
-            assert_eq!(&var_expand(cpse, "a${FOO} b"), "a b");
+            assert_eq!(&cpse.var_expand("a"), "a");
+            assert_eq!(&cpse.var_expand("$FOO"), "$FOO");
+            assert_eq!(&cpse.var_expand("${FOO}"), "");
+            assert_eq!(&cpse.var_expand("a$FOO"), "a$FOO");
+            assert_eq!(&cpse.var_expand("a${FOO}"), "a");
+            assert_eq!(&cpse.var_expand("$FOO a"), "$FOO a");
+            assert_eq!(&cpse.var_expand("${FOO} a"), " a");
+            assert_eq!(&cpse.var_expand("a$FOO b"), "a$FOO b");
+            assert_eq!(&cpse.var_expand("a${FOO} b"), "a b");
 
-            assert_eq!(&var_expand(cpse, "OOF"), "OOF");
-            assert_eq!(&var_expand(cpse, "a$OOF"), "afoo value");
-            assert_eq!(&var_expand(cpse, "a${OOF}b"), "afoo valueb");
-            assert_eq!(&var_expand(cpse, "a${}b"), "ab");
-            assert_eq!(&var_expand(cpse, "$DOLLAR a"), "$ a");
-            assert_eq!(&var_expand(cpse, "${DOLLAR}DOLLAR a"), "$DOLLAR a");
+            assert_eq!(&cpse.var_expand("OOF"), "OOF");
+            assert_eq!(&cpse.var_expand("a$OOF"), "afoo value");
+            assert_eq!(&cpse.var_expand("a${OOF}b"), "afoo valueb");
+            assert_eq!(&cpse.var_expand("a${}b"), "ab");
+            assert_eq!(&cpse.var_expand("$DOLLAR a"), "$ a");
+            assert_eq!(&cpse.var_expand("${DOLLAR}DOLLAR a"), "$DOLLAR a");
 
-            assert_eq!(&var_expand(cpse, "$$"), "$$");
-            assert_eq!(&var_expand(cpse, "a${oops"), "a"); // warn!
+            assert_eq!(&cpse.var_expand("$$"), "$$");
+            assert_eq!(&cpse.var_expand("a${oops"), "a"); // warn!
 
-            assert_eq!(&var_expand(cpse, "$REC"), "$REC"); // error! ref itself
-            assert_eq!(&var_expand(cpse, "$REC_A"), "$REC_A"); // error! ref itself
-            assert_eq!(&var_expand(cpse, "$REC_B"), "$REC_B"); // error! ref itself
+            assert_eq!(&cpse.var_expand("$REC"), "$REC"); // error! ref itself
+            assert_eq!(&cpse.var_expand("$REC_A"), "$REC_A"); // error! ref itself
+            assert_eq!(&cpse.var_expand("$REC_B"), "$REC_B"); // error! ref itself
         };
 
         handle(&cpse.clone());

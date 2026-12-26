@@ -26,11 +26,7 @@ use crate::types::*;
 use crate::CPathSea;
 use itertools::Itertools;
 
-use crate::{
-    expand::{brace_expand, default_expand, expand},
-    path_search::search_files,
-    variable::{environment, var_value},
-};
+use crate::{path_search::search_files, variable::environment};
 use std::path::PathBuf;
 
 pub(crate) struct Spec {
@@ -134,99 +130,86 @@ impl CPathSea {
     /// gives the configuration search list, not the files actually read (see
     /// [`Self::config_files`]). Use [`Self::format_paths`] to iterate the list.
     pub fn init_format(&self, format: FileFormat) -> &str {
-        init_format(self, format)
+        if format == FileFormat::Cnf {
+            return &self.cnf_path;
+        }
+        self.paths[format as usize].get_or_init(|| {
+            let variables = spec(format).variables;
+            let program_inputs;
+            let variables = if variables.is_empty() {
+                program_inputs = self.init_format_return_varlist(format);
+                program_inputs.as_str()
+            } else {
+                variables
+            };
+            let vars = variables.split_ascii_whitespace();
+            let config = vars.clone().find_map(|key| self.cnf_get(key));
+            let env = vars.clone().find_map(|key| environment(self, key, true));
+            let mut sep_buf = [0; 4];
+            let sep = ENV_SEP.encode_utf8(&mut sep_buf);
+            let mut path = if format == FileFormat::Db {
+                self.roots.join(sep)
+            } else if !self.roots.is_empty() {
+                self.roots.iter().map(|root| format!("{root}//")).join(sep)
+            } else if self.cnf_hash().contains_key("TEXMF") && format == FileFormat::Woff {
+                ".;$TEXMF/fonts/woff//".into()
+            } else if matches!(format, FileFormat::ProgramText | FileFormat::ProgramBinary)
+                && self.cnf_hash().contains_key("TEXMF")
+            {
+                ".;$TEXMF/$progname//".into()
+            } else {
+                ".".into()
+            };
+            let prefix = || {
+                self.program_prefix
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed)
+                    .unwrap_or_else(|| {
+                        std::borrow::Cow::Owned(self.program_name.to_ascii_uppercase())
+                    })
+            };
+            let program_path = match format {
+                FileFormat::Pk | FileFormat::Gf | FileFormat::AnyGlyph | FileFormat::Tfm => {
+                    self.env(&format!("{}FONTS", prefix()))
+                }
+                FileFormat::TeXPsHeader => self.env(&format!("{}HEADERS", prefix())),
+                _ => None,
+            };
+            for value in [config, env.as_deref(), program_path].into_iter().flatten() {
+                path = self.default_expand(value, &path).into_owned();
+            }
+            let path = crate::config::normalize_separators(path);
+            let expanded = crate::config::normalize_separators(self.brace_expand(&path));
+            if self.debug.contains(DebugKinds::PATHS) {
+                log::debug!("{format:?} path: {expanded}");
+            }
+            if format == FileFormat::Db && expanded.contains("!!") {
+                expanded.replace("!!", "")
+            } else {
+                expanded
+            }
+        })
     }
 
     /// Iterate nonempty elements of [`Self::init_format`] in search order.
     /// Borrows the cached list without collecting or testing directories.
     pub fn format_paths(&self, format: FileFormat) -> crate::PathElement<'_> {
-        format_paths(self, format)
+        crate::path_search::PathElement::new(self.init_format(format), false)
     }
 
     /// Return the space-separated variable **names** for a format, not their
     /// values or directories. This does not initialize the format path.
     pub fn init_format_return_varlist(&self, format: FileFormat) -> String {
-        init_format_return_varlist(self, format)
-    }
-}
-
-/// Return variable names in lookup order. See [`CPathSea::init_format_return_varlist`].
-pub fn init_format_return_varlist(cpse: &CPathSea, format: FileFormat) -> String {
-    let mut variables = spec(format).variables.to_owned();
-    if variables.is_empty() {
-        variables = format!("{}INPUTS", cpse.program_name.to_ascii_uppercase());
-    }
-    variables
-}
-
-/// Borrow a format's search list, not its variable names. See [`CPathSea::init_format`].
-pub fn init_format(cpse: &CPathSea, format: FileFormat) -> &str {
-    if format == FileFormat::Cnf {
-        return &cpse.cnf_path;
-    }
-    cpse.paths[format as usize].get_or_init(|| {
-        let variables = spec(format).variables;
-        let program_inputs;
-        let variables = if variables.is_empty() {
-            program_inputs = init_format_return_varlist(cpse, format);
-            program_inputs.as_str()
-        } else {
-            variables
-        };
-        let vars = variables.split_ascii_whitespace();
-        let config = vars.clone().find_map(|key| cpse.cnf_get(key));
-        let env = vars.clone().find_map(|key| environment(cpse, key, true));
-        let mut sep_buf = [0; 4];
-        let sep = ENV_SEP.encode_utf8(&mut sep_buf);
-        let mut path = if format == FileFormat::Db {
-            cpse.roots.join(sep)
-        } else if !cpse.roots.is_empty() {
-            cpse.roots.iter().map(|root| format!("{root}//")).join(sep)
-        } else if cpse.cnf_hash().contains_key("TEXMF") && format == FileFormat::Woff {
-            ".;$TEXMF/fonts/woff//".into()
-        } else if matches!(format, FileFormat::ProgramText | FileFormat::ProgramBinary)
-            && cpse.cnf_hash().contains_key("TEXMF")
-        {
-            ".;$TEXMF/$progname//".into()
-        } else {
-            ".".into()
-        };
-        let prefix = || {
-            cpse.program_prefix
-                .as_deref()
-                .map(std::borrow::Cow::Borrowed)
-                .unwrap_or_else(|| std::borrow::Cow::Owned(cpse.program_name.to_ascii_uppercase()))
-        };
-        let program_path = match format {
-            FileFormat::Pk | FileFormat::Gf | FileFormat::AnyGlyph | FileFormat::Tfm => {
-                cpse.env(&format!("{}FONTS", prefix()))
-            }
-            FileFormat::TeXPsHeader => cpse.env(&format!("{}HEADERS", prefix())),
-            _ => None,
-        };
-        for value in [config, env.as_deref(), program_path].into_iter().flatten() {
-            path = default_expand(cpse, value, &path).into_owned();
+        let mut variables = spec(format).variables.to_owned();
+        if variables.is_empty() {
+            variables = format!("{}INPUTS", self.program_name.to_ascii_uppercase());
         }
-        let path = crate::config::normalize_separators(path);
-        let expanded = crate::config::normalize_separators(brace_expand(cpse, &path));
-        if cpse.debug.contains(DebugKinds::PATHS) {
-            log::debug!("{format:?} path: {expanded}");
-        }
-        if format == FileFormat::Db && expanded.contains("!!") {
-            expanded.replace("!!", "")
-        } else {
-            expanded
-        }
-    })
-}
-
-/// Iterate borrowed search elements for a format. See [`CPathSea::format_paths`].
-pub fn format_paths(cpse: &CPathSea, format: FileFormat) -> crate::path_search::PathElement<'_> {
-    crate::path_search::PathElement::new(init_format(cpse, format), false)
+        variables
+    }
 }
 
 pub(crate) fn flag(cpse: &CPathSea, key: &str) -> bool {
-    var_value(cpse, key).is_some_and(|value| {
+    cpse.var_value(key).is_some_and(|value| {
         matches!(
             value.as_bytes().first(),
             Some(b'1' | b'y' | b'Y' | b't' | b'T')
@@ -243,9 +226,9 @@ pub(crate) fn find<'a, const RESTORE_SPELLING: bool>(
 ) -> impl Iterator<Item = PathBuf> + Send + 'a {
     use std::borrow::Cow;
     crate::path_search::lazy(move || {
-        let path = init_format(cpse, format);
+        let path = cpse.init_format(format);
         let spec = spec(format);
-        let name = expand(cpse, name);
+        let name = cpse.expand(name);
         #[cfg(windows)]
         let name = if name.contains('\\') {
             Cow::Owned(name.replace('\\', "/"))

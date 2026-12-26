@@ -6,15 +6,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use clap::ArgMatches;
 use cpathsea::{
-    cnf::cnf_line_env_program_name,
-    expand::{brace_expand, path_expand},
-    kpsewhich::{find_format, help_formats},
-    path_search::{output, search_expanded_path},
-    security::kpsewhich_name_ok,
-    tex_file::init_format,
-    types::DebugKinds,
-    variable::{var_expand, var_value},
-    CPathSea, FileFormat,
+    kpsewhich::{find_format, help_formats, kpsewhich_name_ok, output, search_expanded_path},
+    CPathSea, DebugKinds, FileFormat,
 };
 use either::Either;
 use options::{last, values};
@@ -164,7 +157,7 @@ fn run(args: ArgMatches) -> io::Result<u8> {
     if cpse.config_files().is_empty() && std::env::var("KPATHSEA_WARNING").as_deref() != Ok("0") {
         eprintln!(
             "warning: cpsewhich: texmf.cnf not found; use --first-cnf-file or set TEXMFCNF or TEXMFROOT. Search path: {}",
-            init_format(&cpse, FileFormat::Cnf)
+            cpse.init_format(FileFormat::Cnf)
         );
     }
     let mut out = io::stdout().lock();
@@ -173,7 +166,7 @@ fn run(args: ArgMatches) -> io::Result<u8> {
         return Ok(0);
     }
     for line in values(&args, "cnf-line") {
-        cnf_line_env_program_name(&mut cpse, line);
+        cpse.apply_cnf_line(line);
     }
     let format = last(&args, &["show-path", "format"])
         .and_then(value)
@@ -186,26 +179,26 @@ fn run(args: ArgMatches) -> io::Result<u8> {
         });
     let mut missing = 0usize;
     if let Some(text) = value("expand-var") {
-        writeln!(out, "{}", var_expand(&cpse, text))?;
+        writeln!(out, "{}", cpse.var_expand(text))?;
     }
     if let Some(text) = value("expand-braces") {
-        writeln!(out, "{}", brace_expand(&cpse, text))?;
+        writeln!(out, "{}", cpse.brace_expand(text))?;
     }
     if let Some(text) = value("expand-path") {
-        writeln!(out, "{}", path_expand(&cpse, text))?;
+        writeln!(out, "{}", cpse.path_expand(text))?;
     }
     if let Some(name) = value("show-path") {
         if let Some(kind) = format {
-            writeln!(out, "{}", init_format(&cpse, kind))?;
+            writeln!(out, "{}", cpse.init_format(kind))?;
         } else {
             eprintln!("warning: cpsewhich: Unknown file type, cannot show path: {name}.");
         }
     }
     for key in ["var-value", "var-brace-value"] {
         if let Some(name) = value(key) {
-            match var_value(&cpse, name) {
+            match cpse.var_value(name) {
                 Some(raw) if key == "var-brace-value" => {
-                    writeln!(out, "{}", brace_expand(&cpse, &raw))?
+                    writeln!(out, "{}", cpse.brace_expand(&raw))?
                 }
                 Some(raw) => writeln!(out, "{raw}")?,
                 None => {
@@ -254,7 +247,7 @@ fn run(args: ArgMatches) -> io::Result<u8> {
         path: value("path").map(|path| {
             #[cfg(windows)]
             let path = &path.replace('\\', "/");
-            brace_expand(&cpse, path)
+            cpse.brace_expand(path)
         }),
         format,
         all: args.get_flag("all") || !subdirs.is_empty(),

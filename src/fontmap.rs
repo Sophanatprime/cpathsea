@@ -22,7 +22,7 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
-use crate::{filename::key, path_search::search, tex_file::init_format, CPathSea, FileFormat};
+use crate::{filename::key, path_search::search, CPathSea, FileFormat};
 use foldhash::HashMap;
 use std::{
     fs,
@@ -33,7 +33,7 @@ use std::{
 pub(crate) struct FontMap(HashMap<String, Vec<String>>);
 impl FontMap {
     pub(crate) fn load(cpse: &CPathSea) -> Self {
-        let path = init_format(cpse, FileFormat::FontMap);
+        let path = cpse.init_format(FileFormat::FontMap);
         let mut map = Self::default();
         for file in search(cpse, path, std::iter::once("texfonts.map"), true, true) {
             map.parse(cpse, path, file, &mut Vec::new());

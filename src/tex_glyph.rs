@@ -23,10 +23,8 @@ You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
 use crate::{
-    expand::default_expand,
     fontmap::FontMap,
     path_search::{search, PathElement},
-    tex_file::init_format,
     types::ENV_SEP,
     CPathSea, FileFormat,
 };
@@ -75,7 +73,7 @@ pub(crate) fn sizes(cpse: &CPathSea, defaults: Vec<u32>) -> Vec<u32> {
         .iter()
         .map(u32::to_string)
         .join(&ENV_SEP.to_string());
-    let list = default_expand(cpse, value, &fallback);
+    let list = cpse.default_expand(value, &fallback);
     let mut sizes = Vec::new();
     for size in PathElement::new(&list, false).filter_map(|part| part.trim().parse::<u32>().ok()) {
         if size > sizes.last().copied().unwrap_or(0) {
@@ -212,7 +210,7 @@ impl CPathSea {
     }
 
     fn bitmap_path(&self, name: &str, dpi: u32, format: FileFormat) -> Option<PathBuf> {
-        let path = init_format(self, format);
+        let path = self.init_format(format);
         let suffix = if format == FileFormat::Pk { "pk" } else { "gf" };
         let candidates = [
             format!("{name}.{dpi}{suffix}"),

@@ -33,12 +33,10 @@ use std::{
 use bitflags::bitflags;
 use parking_lot::Mutex;
 
-pub use crate::db::{Db, DbAliases, DbDirectories, DbPaths, EntryRef};
-
 /// Directory separator used in portable TeX path strings, not native `PathBuf`s.
-pub const DIR_SEP: char = '/';
+pub(crate) const DIR_SEP: char = '/';
 /// Search-list output separator. Input also accepts `:` on non-Windows platforms.
-pub const ENV_SEP: char = ';';
+pub(crate) const ENV_SEP: char = ';';
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
@@ -94,19 +92,21 @@ impl std::error::Error for Error {}
 
 /// Synchronized recording sink, not a filesystem handle. Write errors are logged
 /// rather than returned. [`crate::CPathSea::open_file`] returns [`std::fs::File`].
-pub struct File {
+pub(crate) struct RecordInput {
     inner: Mutex<Box<dyn std::io::Write + Send + Sync>>,
 }
 
-impl File {
-    /// Wrap a writer for shared, serialized access.
-    pub fn new<T: std::io::Write + Send + Sync + 'static>(writer: T) -> Self {
-        File {
+impl<T: std::io::Write + Sync + Send + 'static> From<T> for RecordInput {
+    fn from(writer: T) -> Self {
+        Self {
             inner: Mutex::new(Box::new(writer)),
         }
     }
+}
+
+impl RecordInput {
     /// Write UTF-8 bytes verbatim, without a newline.
-    pub fn write_str(&self, s: &str) {
+    pub(crate) fn write_str(&self, s: &str) {
         let mut lock = self.inner.lock();
         lock.write_all(s.as_bytes())
             .or_else(|e| {
@@ -124,35 +124,7 @@ impl File {
             })
             .unwrap_or_default();
     }
-    /// Flush the writer. `s` is diagnostic context only and is not written.
-    pub fn flush(&self, s: &str) {
-        let mut lock = self.inner.lock();
-        lock.flush()
-            .or_else(|e| {
-                if e.kind() == std::io::ErrorKind::Interrupted {
-                    lock.flush()
-                } else {
-                    Err(e)
-                }
-            })
-            .inspect_err(|e| {
-                log::error!(
-                    target: "cpathsea::record",
-                    "I cannot record {:?} cause {}", s, e.kind()
-                )
-            })
-            .unwrap_or_default();
-    }
 }
-
-impl<T: std::io::Write + Sync + Send + 'static> From<T> for File {
-    fn from(value: T) -> Self {
-        File::new(value)
-    }
-}
-
-/// Recording sink for names of input files.
-pub type RecordInput = File;
 
 #[derive(Debug, Default, Clone)]
 /// Merged, unexpanded key/value map. Use [`crate::CPathSea::cnf_hash`] for

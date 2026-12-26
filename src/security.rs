@@ -86,11 +86,12 @@ pub trait FileSecurity {
     fn in_name_ok(&self, fname: &str) -> bool;
 }
 
-use crate::{expand::expand, variable::var_value, CPathSea};
+use crate::CPathSea;
 use std::path::{Component, Path};
 
 fn mode(cpse: &CPathSea, variable: &str, default: SecurityType) -> SecurityType {
-    match var_value(cpse, variable)
+    match cpse
+        .var_value(variable)
         .as_deref()
         .and_then(|value| value.as_bytes().first())
     {
@@ -108,7 +109,7 @@ fn check(cpse: &CPathSea, name: &str, security: SecurityType, output: bool) -> b
     if security.is_empty() {
         return true;
     }
-    let expanded = expand(cpse, name);
+    let expanded = cpse.expand(name);
     let path = Path::new(expanded.as_ref());
     if path.file_name().is_none() {
         return false;
@@ -174,7 +175,7 @@ fn check(cpse: &CPathSea, name: &str, security: SecurityType, output: bool) -> b
                 if *key == "TEXMF_OUTPUT_DIRECTORY" {
                     cpse.env(key).map(str::to_owned)
                 } else {
-                    var_value(cpse, key)
+                    cpse.var_value(key)
                 }
             })
             .any(|root| Path::new(&root).is_absolute() && path.starts_with(root))

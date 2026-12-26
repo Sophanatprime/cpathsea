@@ -1,5 +1,5 @@
 use crate::dll;
-use cpathsea::{init_format, CPathSea, FileFormat};
+use cpathsea::{CPathSea, FileFormat};
 use std::{
     error::Error,
     ffi::{CStr, CString},
@@ -102,7 +102,7 @@ pub fn run(args: &clap::ArgMatches, root: PathBuf) -> Result<()> {
     reference.visit(c"color.sty", true, consume);
     let dll_cold = start.elapsed();
     for (format, code) in [(FileFormat::TeX, dll::TEX), (FileFormat::Db, dll::DB)] {
-        let rust = init_format(&tex, format);
+        let rust = tex.init_format(format);
         let other = std::str::from_utf8(reference.path(code)?)?;
         if rust != other {
             return Err(format!("{format:?} path mismatch: Rust={rust:?}, DLL={other:?}").into());

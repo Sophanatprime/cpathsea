@@ -1,4 +1,4 @@
-use cpathsea::{path_search::output, resolve_tex_environment, FileFormat::TeX};
+use cpathsea::{kpsewhich::output, resolve_tex_environment, FileFormat::TeX};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;

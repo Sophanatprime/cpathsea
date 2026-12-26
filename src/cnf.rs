@@ -33,7 +33,7 @@ use crate::CPathSea;
 use crate::{is_env_sep, is_var_begin_delimiter, is_var_end_delimiter, is_var_start};
 
 /// Standard configuration filename searched for in each `TEXMFCNF` directory.
-pub static CNF_NAME: &str = "texmf.cnf";
+pub(crate) const CNF_NAME: &str = "texmf.cnf";
 
 #[inline]
 fn remove_comments(line: &str) -> &str {
@@ -147,17 +147,6 @@ fn do_line(
     Ok(())
 }
 
-/// Apply one `--cnf-line` assignment as an instance override. See [`CPathSea::apply_cnf_line`].
-pub fn cnf_line_env_program_name(cpse: &mut CPathSea, line: &str) {
-    match do_line(
-        Either::Right((&cpse.program_name, &mut cpse.variables)),
-        line,
-    ) {
-        Ok(()) => cpse.reset_search(),
-        Err(error) => log::warn!("{error}"),
-    }
-}
-
 fn read_cnf(
     cpse: &CPathSea,
     cnf_hash: &mut Cnf,
@@ -246,12 +235,6 @@ pub(crate) fn load_files(cpse: &mut CPathSea, files: &[PathBuf]) -> io::Result<(
     Ok(())
 }
 
-/// Owned version of [`CPathSea::cnf_get`]. For environment overrides and expansion
-/// use [`crate::var_value`] instead.
-pub fn cnf_get(cpse: &CPathSea, var: &str) -> Option<String> {
-    cpse.cnf_get(var).map(str::to_owned)
-}
-
 impl CPathSea {
     /// Borrow a configuration value without substituting variables or `~`.
     ///
@@ -273,7 +256,13 @@ impl CPathSea {
     /// program if omitted. Success resets search caches; malformed lines are logged
     /// and ignored. Prefer [`Self::set_variable`] to set just one key directly.
     pub fn apply_cnf_line(&mut self, line: &str) {
-        cnf_line_env_program_name(self, line);
+        match do_line(
+            Either::Right((&self.program_name, &mut self.variables)),
+            line,
+        ) {
+            Ok(()) => self.reset_search(),
+            Err(error) => log::warn!("{error}"),
+        }
     }
 }
 

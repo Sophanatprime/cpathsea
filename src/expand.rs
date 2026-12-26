@@ -29,7 +29,6 @@ use std::path::Path;
 use crate::elt_dirs::element_dirs;
 use crate::path_search::PathElement;
 use crate::types::*;
-use crate::variable::var_expand;
 use crate::CPathSea;
 use crate::{home_dir, is_brace_sep, is_dir_sep, is_env_sep};
 
@@ -45,14 +44,63 @@ impl CPathSea {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn expand<'s>(&self, name: &'s str) -> Cow<'s, str> {
-        expand(self, name)
+        if name.contains('$') {
+            self.tilde_expand(self.var_expand(name))
+        } else {
+            self.tilde_expand(name)
+        }
     }
 
     /// Expand **only** a leading `~` (also after `!!`) in one name.
     /// Uses the instance's `HOME`, then the current user's home, then `.`.
     /// `~user` warns and uses the current home; it does not look up other users.
     pub fn tilde_expand<'s>(&self, name: impl Into<Cow<'s, str>>) -> Cow<'s, str> {
-        tilde_expand(self, name)
+        let name = name.into();
+        let name_bytes = name.as_bytes();
+        let is_not_check = name.starts_with("!!");
+        let (prefix, mut start) = if is_not_check { ("!!", 2) } else { ("", 0) };
+
+        // USE_GETPWNAM ? `~user`?
+        if name_bytes[start..].first() != Some(&b'~') {
+            name
+        } else {
+            let home = self
+                .env("HOME")
+                .map(str::to_owned)
+                .or_else(|| home_dir(None))
+                .unwrap_or(String::from("."));
+            let mut home = home.as_str();
+
+            // find user name, we don't have password, just ignore the user name.
+            start += 1;
+            let step = name_bytes[start..]
+                .iter()
+                .position(|b| is_dir_sep(*b))
+                .unwrap_or(name_bytes[start..].len());
+            if step != 0 {
+                log::warn!(
+                    target: "cpathsea:expand tilde",
+                    "Username '{}' has been ignored, current username is used",
+                    &name[start..start+step]
+                );
+                start += step;
+            }
+
+            if home.len() >= 2 && is_dir_sep(home.as_bytes()[0]) && is_dir_sep(home.as_bytes()[1]) {
+                home = &home[1..];
+            }
+
+            if let Some(last) = home.as_bytes().last() {
+                if is_dir_sep(*last) && name_bytes.get(start).is_some_and(|byte| is_dir_sep(*byte))
+                {
+                    start += 1;
+                }
+            }
+
+            format!("{}{}{}", prefix, home, &name[start..])
+                .replace("\\", "/")
+                .into()
+        }
     }
 
     /// Insert `fallback` at **one** empty search-list position: leading, then
@@ -70,7 +118,29 @@ impl CPathSea {
         path: impl Into<Cow<'s, str>>,
         fallback: &str,
     ) -> Cow<'s, str> {
-        default_expand(self, path, fallback)
+        let path: Cow<'_, str> = path.into();
+
+        if path.is_empty() {
+            fallback.to_string().into()
+        } else if is_env_sep(path.as_bytes()[0]) {
+            if path.len() == 1 {
+                fallback.to_string().into()
+            } else {
+                format!("{fallback}{path}").into()
+            }
+        } else if is_env_sep(path.as_bytes()[path.len() - 1]) {
+            format!("{path}{fallback}").into()
+        } else {
+            let pos = std::iter::zip(path.as_bytes(), &path.as_bytes()[1..])
+                .position(|(&l, &r)| is_env_sep(l) && is_env_sep(r));
+            if let Some(pos) = pos {
+                let mut path = path.into_owned();
+                path.insert_str(pos + 1, fallback);
+                path.into()
+            } else {
+                path
+            }
+        }
     }
 
     /// Prepare a search list without testing whether directories exist.
@@ -86,7 +156,54 @@ impl CPathSea {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn brace_expand(&self, path: &str) -> String {
-        brace_expand(self, path)
+        fn append(cpse: &CPathSea, path: &str, output: &mut String, depth: usize) {
+            for elt in PathElement::new(path, true) {
+                for item in expand_braces(elt) {
+                    let expanded = cpse.expand(&item);
+                    if expanded != item && depth < 64 {
+                        append(cpse, &expanded, output, depth + 1);
+                    } else {
+                        output.push_str(&expanded);
+                        output.push(ENV_SEP);
+                    }
+                }
+            }
+        }
+        let mut paths = String::new();
+        append(self, &self.var_expand(path), &mut paths, 0);
+        paths.pop();
+        self.dot_expand(paths)
+    }
+
+    /// Apply `KPSE_DOT` to relative entries only, leaving absolute paths and
+    /// `!!` entries alone. Already included in [`Self::brace_expand`].
+    pub fn dot_expand(&self, path: String) -> String {
+        let Some(kpse_dot) = self.env("KPSE_DOT") else {
+            return path;
+        };
+        let mut ret = String::new();
+
+        for elt in PathElement::new(&path, false) {
+            let elt_bytes = elt.as_bytes();
+            if elt_bytes.is_empty() {
+                continue;
+            }
+            if Path::new(elt).is_absolute() || elt.starts_with("!!") {
+                ret.push_str(elt);
+            } else if elt == "." {
+                ret.push_str(kpse_dot);
+            } else if elt_bytes.len() > 1 && elt_bytes[0] == b'.' && is_dir_sep(elt_bytes[1]) {
+                ret.push_str(kpse_dot);
+                ret.push_str(&elt[1..]);
+            } else {
+                ret.push_str(kpse_dot);
+                ret.push(DIR_SEP);
+                ret.push_str(elt);
+            }
+            ret.push(ENV_SEP);
+        }
+        ret.pop();
+        ret
     }
 
     /// Enumerate existing directories as a `;`-separated UTF-8 string.
@@ -103,16 +220,12 @@ impl CPathSea {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn path_expand(&self, path: impl Into<String>) -> String {
-        path_expand(self, path)
-    }
-}
-
-/// Expand variables and a leading `~` in one name. See [`CPathSea::expand`].
-pub fn expand<'s>(cpse: &CPathSea, s: &'s str) -> Cow<'s, str> {
-    if s.contains('$') {
-        tilde_expand(cpse, var_expand(cpse, s))
-    } else {
-        tilde_expand(cpse, s)
+        let path = path.into();
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
+        let expanded = self.brace_expand(&path);
+        let joined = expanded_directories(self, &expanded).join(&ENV_SEP.to_string());
+        joined
     }
 }
 
@@ -166,151 +279,6 @@ pub(crate) fn expand_braces(path: &str) -> Vec<String> {
     parse(path, &mut 0, 0).unwrap_or_else(|| vec![path.to_owned()])
 }
 
-/// Expand a search list **without** enumerating directories. See [`CPathSea::brace_expand`].
-pub fn brace_expand(cpse: &CPathSea, path: &str) -> String {
-    fn append(cpse: &CPathSea, path: &str, output: &mut String, depth: usize) {
-        for elt in PathElement::new(path, true) {
-            for item in expand_braces(elt) {
-                let expanded = expand(cpse, &item);
-                if expanded != item && depth < 64 {
-                    append(cpse, &expanded, output, depth + 1);
-                } else {
-                    output.push_str(&expanded);
-                    output.push(ENV_SEP);
-                }
-            }
-        }
-    }
-    let mut paths = String::new();
-    append(cpse, &var_expand(cpse, path), &mut paths, 0);
-    paths.pop();
-    dot_expand(cpse, paths)
-}
-
-/// Expand a leading `~` without variable substitution. See [`CPathSea::tilde_expand`].
-pub fn tilde_expand<'s>(cpse: &CPathSea, name: impl Into<Cow<'s, str>>) -> Cow<'s, str> {
-    let name = name.into();
-    let name_bytes = name.as_bytes();
-    let is_not_check = name.starts_with("!!");
-    let (prefix, mut start) = if is_not_check { ("!!", 2) } else { ("", 0) };
-
-    // USE_GETPWNAM ? `~user`?
-    if name_bytes[start..].first() != Some(&b'~') {
-        name
-    } else {
-        let home = cpse
-            .env("HOME")
-            .map(str::to_owned)
-            .or_else(|| home_dir(None))
-            .unwrap_or(String::from("."));
-        let mut home = home.as_str();
-
-        // find user name, we don't have password, just ignore the user name.
-        start += 1;
-        let step = name_bytes[start..]
-            .iter()
-            .position(|b| is_dir_sep(*b))
-            .unwrap_or(name_bytes[start..].len());
-        if step != 0 {
-            log::warn!(
-                target: "cpathsea:expand tilde",
-                "Username '{}' has been ignored, current username is used",
-                &name[start..start+step]
-            );
-            start += step;
-        }
-
-        if home.len() >= 2 && is_dir_sep(home.as_bytes()[0]) && is_dir_sep(home.as_bytes()[1]) {
-            home = &home[1..];
-        }
-
-        if let Some(last) = home.as_bytes().last() {
-            if is_dir_sep(*last) && name_bytes.get(start).is_some_and(|byte| is_dir_sep(*byte)) {
-                start += 1;
-            }
-        }
-
-        format!("{}{}{}", prefix, home, &name[start..])
-            .replace("\\", "/")
-            .into()
-    }
-}
-
-/// Insert a fallback at one empty path element. See [`CPathSea::default_expand`].
-pub fn default_expand<'s>(
-    cpse: &CPathSea,
-    path: impl Into<Cow<'s, str>>,
-    fallback: &str,
-) -> Cow<'s, str> {
-    let _ = cpse;
-    let path: Cow<'_, str> = path.into();
-
-    if path.is_empty() {
-        fallback.to_string().into()
-    } else if is_env_sep(path.as_bytes()[0]) {
-        if path.len() == 1 {
-            fallback.to_string().into()
-        } else {
-            format!("{fallback}{path}").into()
-        }
-    } else if is_env_sep(path.as_bytes()[path.len() - 1]) {
-        format!("{path}{fallback}").into()
-    } else {
-        let pos = std::iter::zip(path.as_bytes(), &path.as_bytes()[1..])
-            .position(|(&l, &r)| is_env_sep(l) && is_env_sep(r));
-        if let Some(pos) = pos {
-            let mut path = path.into_owned();
-            path.insert_str(pos + 1, fallback);
-            path.into()
-        } else {
-            path
-        }
-    }
-}
-
-/// Apply just the `KPSE_DOT` step of [`brace_expand`]. If set, replace a
-/// leading `.` component or prefix other relative entries; skip empty entries
-/// and leave absolute and `!!` entries alone. Does not resolve `//`.
-pub fn dot_expand(cpse: &CPathSea, s: String) -> String {
-    let Some(kpse_dot) = cpse.env("KPSE_DOT") else {
-        return s;
-    };
-    let mut ret = String::new();
-
-    for elt in PathElement::new(&s, false) {
-        let elt_bytes = elt.as_bytes();
-        if elt_bytes.is_empty() {
-            continue;
-        }
-        if Path::new(elt).is_absolute() || elt.starts_with("!!") {
-            ret.push_str(elt);
-        } else if elt == "." {
-            ret.push_str(kpse_dot);
-        } else if elt_bytes.len() > 1 && elt_bytes[0] == b'.' && is_dir_sep(elt_bytes[1]) {
-            ret.push_str(kpse_dot);
-            ret.push_str(&elt[1..]);
-        } else {
-            ret.push_str(kpse_dot);
-            ret.push(DIR_SEP);
-            ret.push_str(elt);
-        }
-        ret.push(ENV_SEP);
-    }
-    ret.pop();
-    ret
-}
-
-/// Walk the filesystem after brace expansion, discarding `!!` and resolving `//`.
-/// See [`CPathSea::path_expand`]; use [`brace_expand`] to retain search semantics.
-pub fn path_expand(cpse: &CPathSea, path: impl Into<String>) -> String {
-    let path = path.into();
-    #[cfg(windows)]
-    let path = path.replace('\\', "/");
-    let expanded = brace_expand(cpse, &path);
-    let joined = expanded_directories(cpse, &expanded).join(&ENV_SEP.to_string());
-    joined
-}
-
 pub(crate) fn expanded_directories<'a>(
     cpse: &'a CPathSea,
     expanded: &'a str,
@@ -357,21 +325,21 @@ mod tests {
             .unwrap_or(String::from("."))
             .replace("\\", "/");
 
-        assert_eq!(&tilde_expand(cpse, ""), "");
-        assert_eq!(&tilde_expand(cpse, "none"), "none");
-        assert_eq!(&tilde_expand(cpse, "~root"), home);
-        assert_eq!(&tilde_expand(cpse, "~root/"), &format!("{home}/"));
-        assert_eq!(&tilde_expand(cpse, "~"), home);
-        assert_eq!(&tilde_expand(cpse, "~/"), &format!("{home}/"));
-        assert_eq!(&tilde_expand(cpse, "foo~bar"), "foo~bar");
+        assert_eq!(&cpse.tilde_expand(""), "");
+        assert_eq!(&cpse.tilde_expand("none"), "none");
+        assert_eq!(&cpse.tilde_expand("~root"), home);
+        assert_eq!(&cpse.tilde_expand("~root/"), &format!("{home}/"));
+        assert_eq!(&cpse.tilde_expand("~"), home);
+        assert_eq!(&cpse.tilde_expand("~/"), &format!("{home}/"));
+        assert_eq!(&cpse.tilde_expand("foo~bar"), "foo~bar");
 
-        assert_eq!(&tilde_expand(cpse, "!!"), "!!");
-        assert_eq!(&tilde_expand(cpse, "!!none"), "!!none");
-        assert_eq!(&tilde_expand(cpse, "!!~root"), &format!("!!{home}"));
-        assert_eq!(&tilde_expand(cpse, "!!~root/"), &format!("!!{home}/"));
-        assert_eq!(&tilde_expand(cpse, "!!~"), &format!("!!{home}"));
-        assert_eq!(&tilde_expand(cpse, "!!~/"), &format!("!!{home}/"));
-        assert_eq!(&tilde_expand(cpse, "!!foo~bar"), "!!foo~bar");
+        assert_eq!(&cpse.tilde_expand("!!"), "!!");
+        assert_eq!(&cpse.tilde_expand("!!none"), "!!none");
+        assert_eq!(&cpse.tilde_expand("!!~root"), &format!("!!{home}"));
+        assert_eq!(&cpse.tilde_expand("!!~root/"), &format!("!!{home}/"));
+        assert_eq!(&cpse.tilde_expand("!!~"), &format!("!!{home}"));
+        assert_eq!(&cpse.tilde_expand("!!~/"), &format!("!!{home}/"));
+        assert_eq!(&cpse.tilde_expand("!!foo~bar"), "!!foo~bar");
     }
 
     #[test]
@@ -379,60 +347,60 @@ mod tests {
         let cpse = &CPathSea::default();
         let default_path = "default";
 
-        assert_eq!(&default_expand(cpse, "", default_path), default_path);
-        assert_eq!(&default_expand(cpse, "none", default_path), "none");
+        assert_eq!(&cpse.default_expand("", default_path), default_path);
+        assert_eq!(&cpse.default_expand("none", default_path), "none");
 
-        assert_eq!(&default_expand(cpse, ";", default_path), default_path);
+        assert_eq!(&cpse.default_expand(";", default_path), default_path);
         #[cfg(not(windows))]
-        assert_eq!(&default_expand(cpse, ":", default_path), default_path);
+        assert_eq!(&cpse.default_expand(":", default_path), default_path);
 
         assert_eq!(
-            &default_expand(cpse, ";first", default_path),
+            &cpse.default_expand(";first", default_path),
             &format!("{default_path};first")
         );
         #[cfg(not(windows))]
         assert_eq!(
-            &default_expand(cpse, ":first", default_path),
+            &cpse.default_expand(":first", default_path),
             &format!("{default_path}:first")
         );
 
         assert_eq!(
-            &default_expand(cpse, ";first;", default_path),
+            &cpse.default_expand(";first;", default_path),
             &format!("{default_path};first;")
         );
         #[cfg(not(windows))]
         assert_eq!(
-            &default_expand(cpse, ":first:", default_path),
+            &cpse.default_expand(":first:", default_path),
             &format!("{default_path}:first:")
         );
 
         assert_eq!(
-            &default_expand(cpse, "last;", default_path),
+            &cpse.default_expand("last;", default_path),
             &format!("last;{default_path}")
         );
         #[cfg(not(windows))]
         assert_eq!(
-            &default_expand(cpse, "last:", default_path),
+            &cpse.default_expand("last:", default_path),
             &format!("last:{default_path}")
         );
 
         assert_eq!(
-            &default_expand(cpse, "middle;;middle", default_path),
+            &cpse.default_expand("middle;;middle", default_path),
             &format!("middle;{default_path};middle")
         );
         #[cfg(not(windows))]
         assert_eq!(
-            &default_expand(cpse, "middle::middle", default_path),
+            &cpse.default_expand("middle::middle", default_path),
             &format!("middle:{default_path}:middle")
         );
 
         assert_eq!(
-            &default_expand(cpse, "{middle;;middle}", default_path),
+            &cpse.default_expand("{middle;;middle}", default_path),
             &format!("{{middle;{default_path};middle}}")
         );
         #[cfg(not(windows))]
         assert_eq!(
-            &default_expand(cpse, "{middle::middle}", default_path),
+            &cpse.default_expand("{middle::middle}", default_path),
             &format!("{{middle:{default_path}:middle}}")
         );
     }

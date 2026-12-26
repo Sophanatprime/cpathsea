@@ -1,5 +1,8 @@
 use crate::dll;
-use cpathsea::{kpsewhich::find_format, path_search::output, CPathSea, FileFormat};
+use cpathsea::{
+    kpsewhich::{find_format, output},
+    CPathSea, FileFormat,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,

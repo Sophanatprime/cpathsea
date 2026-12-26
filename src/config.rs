@@ -48,7 +48,7 @@ pub struct Builder {
     variables: HashMap<String, String>,
     standalone: bool,
     parallel: bool,
-    debug: crate::types::DebugKinds,
+    debug: crate::DebugKinds,
     fallback_font: Option<String>,
     fallback_resolutions: Vec<u32>,
 }
@@ -269,8 +269,8 @@ fn find_configs(
     base: Option<&Path>,
     files: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
-    let dirs = crate::expand::default_expand(cpse, config.unwrap_or_default(), defaults);
-    let expanded = crate::expand::brace_expand(cpse, &dirs);
+    let dirs = cpse.default_expand(config.unwrap_or_default(), defaults);
+    let expanded = cpse.brace_expand(&dirs);
     #[cfg(windows)]
     let expanded = expanded.replace('\\', "/");
     for entry in crate::path_search::PathElement::new(&expanded, false) {
@@ -338,8 +338,9 @@ fn load_first(
         None => String::new(),
     };
     if installation.is_none() {
-        if let Some(value) =
-            crate::var_value(cpse, "TEXMFROOT").filter(|value| !value.contains('$'))
+        if let Some(value) = cpse
+            .var_value("TEXMFROOT")
+            .filter(|value| !value.contains('$'))
         {
             let dir = base.join(value);
             if root.as_ref() != Some(&dir) {
@@ -351,7 +352,7 @@ fn load_first(
     if let Some(dir) = &root {
         cpse.variables.insert("TEXMFROOT".into(), path_string(dir)?);
     }
-    let config = crate::cnf_get(cpse, "TEXMFCNF");
+    let config = cpse.cnf_get("TEXMFCNF").map(str::to_owned);
     find_configs(cpse, config.as_deref(), &defaults, Some(base), &mut files)?;
     if root.is_none() {
         if let Some(dir) = files[1..]
@@ -423,7 +424,7 @@ impl Builder {
         self
     }
     /// Enable logging for the selected operations.
-    pub fn debug(mut self, flags: crate::types::DebugKinds) -> Self {
+    pub fn debug(mut self, flags: crate::DebugKinds) -> Self {
         self.debug = flags;
         self
     }
@@ -542,7 +543,7 @@ impl Builder {
                     return Some(PathBuf::from(root));
                 }
                 if let Some(value) = config.as_deref() {
-                    let expanded = crate::expand::brace_expand(&cpse, value);
+                    let expanded = cpse.brace_expand(value);
                     if let Some(root) = crate::path_search::PathElement::new(&expanded, false)
                         .map(config_dir)
                         .find_map(|dir| tree_root(Path::new(dir)))

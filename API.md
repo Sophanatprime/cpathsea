@@ -3,7 +3,7 @@
 For choosing the right builder, configuration source, and installation
 discovery mode, see [BUILDER.md](BUILDER.md).
 
-运行 `cargo doc -p cpathsea --no-deps --open` 查看完整 Rustdoc。下面的 `tex` 是一个 `CPathSea` 实例。优先使用实例方法；同名自由函数仍可用，但 `tex.cnf_get(key)` 返回借用的 `Option<&str>`，`cnf_get(&tex, key)` 返回拥有所有权的 `Option<String>`。
+运行 `cargo doc -p cpathsea --no-deps --open` 查看完整 Rustdoc。下面的 `tex` 是一个 `CPathSea` 实例。配置查询、展开和格式查找统一使用实例方法。`tex.cnf_get(key)` 返回 `Option<&str>`，需要独立持有时用 `.map(str::to_owned)`。
 
 ## 查配置、取变量，还是生成搜索路径？
 
@@ -62,13 +62,13 @@ let names = tex.path_db().iter().filter_map(EntryRef::file_basename);
 | 显式首文件（Rust 扩展） | `CPathSea::from_first_cnf_file(path)` 或 `Builder::first_cnf_file(path)`；先读指定文件，再按其 `TEXMFCNF` 加载，`config_files()` 返回实际顺序。 |
 | `init_prog` | `init_prog` 设置前缀、DPI、模式、回退字体和分辨率，不开启自动生成。 |
 | `xputenv`, `xputenv_int` | `Builder::variable`、`set_variable` 只改本实例，不改进程环境。 |
-| `cnf_get`, `cnf_line_env_progname` | `cnf_get`、`cnf_line_env_program_name`；另可用 `config_files`、`cnf_hash`。 |
-| `var_expand`, `var_value`, `brace_expand`, `path_expand` | 同名函数，另有 `expand`、`default_expand`、`tilde_expand`。 |
+| `cnf_get`, `cnf_line_env_progname` | `cnf_get`、`apply_cnf_line`；另可用 `config_files`、`cnf_hash`。 |
+| `var_expand`, `var_value`, `brace_expand`, `path_expand` | 同名方法，另有 `expand`、`default_expand`、`tilde_expand`。 |
 | `absolute_p`, `readable_file`, `dir_p` | `is_absolute_p`、`readable_file`、`Path::is_dir`。可读性检查使用 Rust 文件打开结果，不移植 C 的路径截断逻辑。 |
-| `path_search`, `all_path_search` | `path_search`、`all_path_search`；传入已展开的搜索路径。内部列表搜索也公开为 `path_search_list`。 |
+| `path_search`, `all_path_search` | `path_search`、`all_path_search`；传入已展开的搜索路径。`path_search_list` 搜索多个候选名；`path_search_utf8` 返回 UTF-8 字符串。 |
 | `init_format`, `init_format_return_varlist`, `set_suffixes` | `init_format`、`init_format_return_varlist`、`set_suffixes`；`format_paths` 遍历路径元素，`suffixes` 遍历主或备用后缀。 |
 | `find_file`, `find_file_generic`, `open_file` | `find_path`、`find_paths` 返回原生路径；字符串接口 `find_file`、`find_file_generic`。`open_file` 返回 `io::Result<File>`，不退出进程，不自动调用策略检查。 |
-| `in_name_ok`, `out_name_ok` 及 `silent`、`extended` 组合 | `FileSecurity` trait 与同名实例方法。非静默拒绝用 `log` 报告。`security::kpsewhich_name_ok` 单独适配实测 CLI 策略。 |
+| `in_name_ok`, `out_name_ok` 及 `silent`、`extended` 组合 | `FileSecurity` trait 与同名实例方法。非静默拒绝用 `log` 报告。`kpsewhich::kpsewhich_name_ok` 单独适配实测 CLI 策略。 |
 | `find_glyph`, `bitmap_tolerance`, `magstep_fix` | `find_glyph`、`find_pk`、`find_gf`、`bitmap_tolerance`、`magstep_fix`。后者只返回校正 DPI，未提供 C 的 `m_ret` 输出。 |
 | `tex_hush` | `tex_hush` 读取 `TEX_HUSH`。 |
 

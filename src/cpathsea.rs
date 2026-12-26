@@ -27,6 +27,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use crate::db::{Db, DbAliases, DbDirectories, DbPaths};
 use crate::types::*;
 use parking_lot::RwLock;
 use std::path::PathBuf;
@@ -284,7 +285,7 @@ impl CPathSea {
 
     /// Check whether `TEX_HUSH` suppresses `topic`, accounting for `all` and `none`.
     pub fn tex_hush(&self, topic: &str) -> bool {
-        match crate::variable::var_value(self, "TEX_HUSH").as_deref() {
+        match self.var_value("TEX_HUSH").as_deref() {
             Some("all") => true,
             None | Some("none") => false,
             Some(value) => {
@@ -335,7 +336,7 @@ impl CPathSea {
     }
 
     /// Like [`Self::find_path`], but format the first hit with
-    /// [`crate::path_search::output`]. A non-UTF-8 first path yields `None`.
+    /// [`crate::kpsewhich::output`]. A non-UTF-8 first path yields `None`.
     pub fn find_file(&self, name: &str, format: FileFormat, must_exist: bool) -> Option<String> {
         self.find_path(name, format, must_exist)
             .and_then(crate::path_search::into_output)

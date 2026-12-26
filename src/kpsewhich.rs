@@ -22,13 +22,11 @@ Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public License
 along with this library; if not, see <http://www.gnu.org/licenses/>. */
 
-use crate::{
-    tex_file::{init_format, spec},
-    types::FileFormat,
-    variable::environment,
-    CPathSea,
-};
+use crate::{tex_file::spec, types::FileFormat, variable::environment, CPathSea};
 use FileFormat::*;
+
+pub use crate::path_search::{output, search_expanded_path};
+pub use crate::security::kpsewhich_name_ok;
 
 /// Built-in `(format, label, abbreviation)` entries in CLI matching order.
 /// An empty abbreviation means the format has no short name in this table.
@@ -178,7 +176,7 @@ pub fn help_formats(cpse: &CPathSea) -> String {
         if !info.alternate.is_empty() {
             write!(result, "  {}", info.alternate).unwrap();
         }
-        let variables = crate::tex_file::init_format_return_varlist(cpse, format);
+        let variables = cpse.init_format_return_varlist(format);
         writeln!(result, "  [variables: {variables}]").unwrap();
         let mut keys = variables.split_ascii_whitespace();
         let (source, raw) =
@@ -199,7 +197,7 @@ pub fn help_formats(cpse: &CPathSea) -> String {
                     format!(".;$TEXMF/{}//", cpse.program_name).into(),
                 )
             } else {
-                ("default", init_format(cpse, format).into())
+                ("default", cpse.init_format(format).into())
             };
         writeln!(result, "  [original path (from {source}) = {raw}]").unwrap();
     }

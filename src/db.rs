@@ -42,7 +42,6 @@ use crate::filename::{equal, key};
 use crate::path_search::is_absolute_p;
 use crate::path_search::is_match;
 use crate::path_search::PathElement;
-use crate::tex_file::init_format;
 use crate::types::*;
 use crate::CPathSea;
 
@@ -778,7 +777,7 @@ fn alias_db_build(cpse: &CPathSea, table: &mut Db, alias_filename: impl AsRef<Pa
 // db_insert(cpse: &CPathSea, passed_fname) {}
 
 pub(crate) fn init_db(cpse: &CPathSea) -> Db {
-    let path = init_format(cpse, FileFormat::Db);
+    let path = cpse.init_format(FileFormat::Db);
     let mut db = Db::new();
     let mut loaded: Vec<PathBuf> = Vec::new();
     for dir in PathElement::new(path, false)

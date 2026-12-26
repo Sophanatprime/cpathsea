@@ -1,4 +1,4 @@
-use cpathsea::{expand::brace_expand, tex_file::init_format, CPathSea, FileFormat};
+use cpathsea::{CPathSea, FileFormat};
 use std::{fs, path::PathBuf};
 
 struct Tree(PathBuf);
@@ -133,11 +133,11 @@ fn ordered_expansion() {
         .build()
         .unwrap();
     assert_eq!(
-        brace_expand(&instance, "$LIST;d/{,e}"),
+        instance.brace_expand("$LIST;d/{,e}"),
         "a/1;b/1;a/2;b/2;a/3;b/3;d/;d/e"
     );
     assert_eq!(
-        brace_expand(&instance, "目录/{甲,乙}/{一,二}"),
+        instance.brace_expand("目录/{甲,乙}/{一,二}"),
         "目录/甲/一;目录/乙/一;目录/甲/二;目录/乙/二"
     );
 }
@@ -159,10 +159,6 @@ fn raw_config_effective_value_and_format_path_are_distinct() {
         .unwrap();
     assert_eq!(tex.cnf_hash()["TEXINPUTS"], "base");
     assert_eq!(tex.cnf_get("TEXINPUTS"), Some("$ROOT/{a,b}//"));
-    assert_eq!(
-        tex.cnf_get("TEXINPUTS"),
-        cpathsea::cnf_get(&tex, "TEXINPUTS").as_deref()
-    );
     assert_eq!(tex.var_value("TEXINPUTS").as_deref(), Some("before;;after"));
     assert_eq!(tex.init_format_return_varlist(FileFormat::TeX), "TEXINPUTS");
     assert!(tex
@@ -204,13 +200,14 @@ fn isolated_configuration() {
         .variable("TEXINPUTS", "before;;after")
         .build()
         .unwrap();
-    assert_eq!(init_format(&first, FileFormat::TeX), "before;first;after");
+    assert_eq!(first.init_format(FileFormat::TeX), "before;first;after");
     #[cfg(windows)]
     assert_eq!(
-        init_format(
-            &builder().program("special").build().unwrap(),
-            FileFormat::TeX
-        ),
+        builder()
+            .program("special")
+            .build()
+            .unwrap()
+            .init_format(FileFormat::TeX),
         "X:/test"
     );
     assert_eq!(
@@ -359,7 +356,7 @@ fn windows_format_hits_use_current_disk_spelling() {
     assert!(paths.next().is_none());
 
     let mut raw =
-        cpathsea::path_search::search_expanded_path(&instance, &path, "doc.tex", true, true);
+        cpathsea::kpsewhich::search_expanded_path(&instance, &path, "doc.tex", true, true);
     assert!(raw.next().unwrap().ends_with("/目录/first/doc.tex"));
     assert!(raw.next().unwrap().ends_with("/目录/NEXT/doc.tex"));
 
@@ -680,7 +677,7 @@ fn mapped_font_names() {
 
 #[test]
 fn file_policy_and_instance_overrides() {
-    use cpathsea::{cnf::cnf_line_env_program_name, security::FileSecurity};
+    use cpathsea::FileSecurity;
     let mut instance = CPathSea::builder()
         .standalone()
         .variable("TEXINPUTS", "before")
@@ -689,9 +686,9 @@ fn file_policy_and_instance_overrides() {
     assert!(instance.out_name_ok("work/result.log"));
     assert!(!instance.out_name_ok("../result.log"));
     assert!(instance.in_name_ok("../result.tex"));
-    assert_eq!(init_format(&instance, FileFormat::TeX), "before");
-    cnf_line_env_program_name(&mut instance, "TEXINPUTS=after");
-    assert_eq!(init_format(&instance, FileFormat::TeX), "after");
+    assert_eq!(instance.init_format(FileFormat::TeX), "before");
+    instance.apply_cnf_line("TEXINPUTS=after");
+    assert_eq!(instance.init_format(FileFormat::TeX), "after");
 }
 
 #[test]
@@ -760,7 +757,7 @@ fn invalid_database_is_not_partially_indexed() {
 
 #[test]
 fn glyph_priority_and_tolerance() {
-    use cpathsea::{tex_glyph::bitmap_tolerance, GlyphSource};
+    use cpathsea::{bitmap_tolerance, GlyphSource};
     let tree = Tree::new("glyph");
     for file in [
         "first/dpi600/sample.pk",
@@ -1035,7 +1032,7 @@ fn lazy_disk_and_explicit_path() {
         .unwrap();
     let mut files = instance.find_paths("doc", FileFormat::TeX, true, true);
     let mut cli =
-        cpathsea::path_search::search_expanded_path(&instance, &path, "doc.tex", true, true);
+        cpathsea::kpsewhich::search_expanded_path(&instance, &path, "doc.tex", true, true);
     assert_eq!(files.next(), Some(tree.0.join("first/doc.tex")));
     assert!(cli.next().unwrap().ends_with("/first/doc.tex"));
     tree.write("later/child/doc.tex", "");
@@ -1046,6 +1043,15 @@ fn lazy_disk_and_explicit_path() {
         Some(tree.0.join("first/doc.tex"))
     );
     assert_eq!(instance.all_path_search(&path, "doc.tex").count(), 2);
+    for all in [false, true] {
+        let expected = instance
+            .all_path_search(&path, "doc.tex")
+            .take(if all { 2 } else { 1 })
+            .map(|hit| cpathsea::kpsewhich::output(&hit).unwrap());
+        assert!(instance
+            .path_search_utf8(&path, "doc.tex", true, all)
+            .eq(expected));
+    }
     assert_eq!(
         instance
             .path_search_list(&path, ["missing", "doc.tex"], true, false)
@@ -1066,10 +1072,7 @@ fn configuration_and_public_queries() {
         .build()
         .unwrap();
     assert_eq!(instance.config_files(), &[file]);
-    assert_eq!(
-        cpathsea::var_value(&instance, "SELFAUTOPARENT").unwrap(),
-        tree.text()
-    );
+    assert_eq!(instance.var_value("SELFAUTOPARENT").unwrap(), tree.text());
     instance.set_suffixes(FileFormat::TeX, false, [".extra"]);
     assert_eq!(
         instance
@@ -1082,11 +1085,11 @@ fn configuration_and_public_queries() {
     );
     instance.reset_program_name("alt");
     assert_eq!(
-        init_format(&instance, FileFormat::TeX),
+        instance.init_format(FileFormat::TeX),
         tree.text() + "/other"
     );
     assert_eq!(
-        cpathsea::init_format_return_varlist(&instance, FileFormat::Pk),
+        instance.init_format_return_varlist(FileFormat::Pk),
         "PKFONTS TEXPKS GLYPHFONTS TEXFONTS"
     );
     instance.set_variable("TEX_HUSH", "special;lostchars");
@@ -1094,7 +1097,7 @@ fn configuration_and_public_queries() {
     assert!(!instance.tex_hush("specials"));
     instance.set_variable("DEMOFONTS", "custom");
     instance.init_prog("DEMO", 600, Some("ljfour"), None);
-    assert_eq!(init_format(&instance, FileFormat::Tfm), "custom");
+    assert_eq!(instance.init_format(FileFormat::Tfm), "custom");
     instance.set_variable("TEXMFVAR", tree.text());
     let output = tree.text() + "/test.log";
     assert!(!instance.out_name_ok_silent(&output));
@@ -1165,9 +1168,9 @@ fn first_cnf_file_controls_configuration_search() {
         ]
     );
     for (key, expected) in [("ORDER", "first"), ("SECOND", "extra"), ("THIRD", "yes")] {
-        assert_eq!(cpathsea::var_value(&tex, key).as_deref(), Some(expected));
+        assert_eq!(tex.var_value(key).as_deref(), Some(expected));
     }
-    assert_eq!(cpathsea::var_value(&tex, "WRONG"), None);
+    assert_eq!(tex.var_value("WRONG"), None);
     let other = CPathSea::from_first_cnf_file(&first).unwrap();
     assert_eq!(
         other.config_files(),

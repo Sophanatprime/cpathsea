@@ -537,7 +537,7 @@ where
 }
 
 /// CLI-style UTF-8 lookup: enumerate existing directories in a brace-expanded list
-/// before searching. This resolves `//` and **strips `!!`**, unlike [`search_path`].
+/// before searching. This resolves `//` and **strips `!!`**, unlike [`CPathSea::path_search`].
 /// Expands variables and `~` in `name`, not in `expanded`. `all` selects all
 /// distinct hits; `must_exist` permits retrying disk after an index miss.
 pub fn search_expanded_path<'a>(
@@ -548,7 +548,7 @@ pub fn search_expanded_path<'a>(
     all: bool,
 ) -> impl Iterator<Item = String> + Send + 'a {
     lazy(move || {
-        let name = crate::expand::expand(cpse, name);
+        let name = cpse.expand(name);
         let casefold = !cfg!(windows) && crate::tex_file::flag(cpse, "texmf_casefold_search");
         if is_absolute_p(&name, true) {
             return Either::Left(readable(name.as_ref().into(), casefold).into_iter());
@@ -571,24 +571,24 @@ pub fn search_expanded_path<'a>(
     .filter_map(into_output)
 }
 
-/// Search a prepared list, retaining `!!` and `//` for the search engine.
-/// Returns UTF-8 strings, unlike [`CPathSea::path_search`]. `all` selects all
-/// distinct hits instead of the first. `must_exist` never overrides `!!`.
-pub fn search_path<'a>(
-    cpse: &'a CPathSea,
-    path: &'a str,
-    name: &'a str,
-    must_exist: bool,
-    all: bool,
-) -> impl Iterator<Item = String> + Send + 'a {
-    lazy(move || {
-        let name = crate::expand::expand(cpse, name);
-        search(cpse, path, std::iter::once(name), must_exist, all)
-    })
-    .filter_map(into_output)
-}
-
 impl CPathSea {
+    /// Search a prepared list, retaining `!!` and `//` for the search engine.
+    /// Returns UTF-8 strings, unlike [`CPathSea::path_search`]. `all` selects all
+    /// distinct hits instead of the first. `must_exist` never overrides `!!`.
+    pub fn path_search_utf8<'a>(
+        &'a self,
+        path: &'a str,
+        name: &'a str,
+        must_exist: bool,
+        all: bool,
+    ) -> impl Iterator<Item = String> + Send + 'a {
+        lazy(move || {
+            let name = self.expand(name);
+            search(self, path, std::iter::once(name), must_exist, all)
+        })
+        .filter_map(into_output)
+    }
+
     /// Expand variables and `~` in `name` and find the first hit without adding suffixes.
     /// Pass a list prepared by [`Self::brace_expand`] or [`Self::init_format`],
     /// not [`Self::path_expand`] (which removes `!!`). `must_exist` permits disk
@@ -596,7 +596,7 @@ impl CPathSea {
     /// ordinary elements are searched on disk even if `must_exist` is false.
     /// For automatic format paths and suffixes use [`Self::find_path`].
     pub fn path_search(&self, path: &str, name: &str, must_exist: bool) -> Option<PathBuf> {
-        let name = crate::expand::expand(self, name);
+        let name = self.expand(name);
         search(self, path, std::iter::once(name), must_exist, false).next()
     }
 
@@ -607,15 +607,7 @@ impl CPathSea {
         path: &'a str,
         name: &'a str,
     ) -> impl Iterator<Item = PathBuf> + 'a {
-        lazy(move || {
-            search(
-                self,
-                path,
-                std::iter::once(crate::expand::expand(self, name)),
-                true,
-                true,
-            )
-        })
+        lazy(move || search(self, path, std::iter::once(self.expand(name)), true, true))
     }
 
     /// Search an expanded path for pre-expanded candidates, without adding suffixes.
