@@ -1,4 +1,4 @@
-use cpathsea::{CPathSea, FileFormat};
+use cpathsea::{db::EntryRef, CPathSea, FileFormat};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use std::{fs, hint::black_box, path::PathBuf, time::Duration};
 
@@ -71,6 +71,15 @@ fn large(criterion: &mut Criterion) {
     let entries = reference.path_db().len();
     assert!(entries > 240_000);
     eprintln!("ls-R-large: {entries} indexed entries");
+    let db = reference.path_db();
+    group.bench_function("file_names", |bencher| {
+        bencher.iter(|| {
+            db.iter()
+                .filter_map(EntryRef::file_basename)
+                .map(str::len)
+                .sum::<usize>()
+        })
+    });
     for (label, parallel) in [("load_index", false), ("load_index_parallel", true)] {
         if parallel && !cfg!(feature = "parallel") {
             continue;

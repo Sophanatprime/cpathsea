@@ -38,7 +38,7 @@ along with this library; if not, see <http://www.gnu.org/licenses/>. */
 //! | List existing directories | [`CPathSea::path_expand`] | Walk the filesystem, resolving `//` |
 //! | Search an explicit list | [`CPathSea::path_search`] | Expanded list and name, no suffix inference |
 //! | Search by format | [`CPathSea::find_path`] | Name and [`FileFormat`] → first native path |
-//! | List indexed basenames | [`db::DbPaths::file_names`] | Borrow names from loaded `ls-R` records without checking files |
+//! | Inspect indexed files and directories | [`db::DbPaths::iter`] | Borrow [`db::EntryRef`] records without checking the filesystem |
 //!
 //! ```
 //! use cpathsea::{CPathSea, FileFormat};

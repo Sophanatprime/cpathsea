@@ -194,8 +194,9 @@ fn independent_queries(criterion: &mut Criterion, tex: &cpathsea::CPathSea) {
     use itertools::Itertools;
     let names: Vec<_> = BATCH
         .into_iter()
-        .chain(tex.path_db().iter().filter_map(|(directory, name)| {
-            (directory.contains("/tex/latex/") && name.ends_with(".sty")).then_some(name.as_str())
+        .chain(tex.path_db().iter().filter_map(|entry| {
+            let name = entry.file_basename()?;
+            (name.ends_with(".sty") && entry.directory().contains("/tex/latex/")).then_some(name)
         }))
         .unique()
         .take(256)

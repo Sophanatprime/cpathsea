@@ -34,9 +34,15 @@ discovery mode, see [BUILDER.md](BUILDER.md).
 
 **按格式查找**用 `find_path` / `find_paths`，自动选择搜索列表和后缀，并在 Windows 尝试还原磁盘实际拼写。若路径只交给 `File::open` 等 OS API、不需要还原大小写或长文件名，用 `find_raw_path` / `find_raw_paths`；格式、顺序和迭代器惰性不变。`open_file` 内部也用此快速入口。**自定义列表**用 `path_search` / `all_path_search`，传入 `brace_expand` 的结果，不自动追加后缀。需要多个候选名时用 `path_search_list`。`find_file` / `find_file_generic` 是 UTF-8 输出版本。
 
-要获取 `ls-R` 中所有文件记录的 basename（不含目录），用 `tex.path_db().file_names()`。它根据 `ls-R` 中的目录标题排除父目录列表里的子目录项，借用数据库字符串，按数据库顺序保留重名，并且迭代时不检查磁盘；首次调用 `path_db()` 仍可能按需读取 `ls-R`。
+`tex.path_db().iter()` 按数据库顺序返回 `EntryRef`，包括目录和重复记录。`directory()` 是父目录，`basename()` 是文件或目录的原名，`is_dir()` 根据 `ls-R` 中是否有对应完整路径的目录标题判断。首次调用 `path_db()` 可能加载索引，之后迭代不访问磁盘。只取文件名时不读取父目录：
 
-启用 `parallel` 特性后，`tex.path_db().par_file_names()` 返回 Rayon 的 `ParallelIterator`，不受查找并行开关影响。用 `collect::<Vec<_>>()` 收集时，结果与 `file_names()` 逐项一致；用 `for_each` 执行回调时，调用顺序不保证。
+```rust
+use cpathsea::db::EntryRef;
+
+let names = tex.path_db().iter().filter_map(EntryRef::file_basename);
+```
+
+启用 `parallel` 特性并导入 `rayon::prelude::*` 后，可将 `iter()` 换成 `par_iter()`，不受查找并行开关影响。它返回 `IndexedParallelIterator`，需要原始记录序号时，在过滤前调用 `enumerate()`。收集到 `Vec` 时顺序与串行一致；`for_each` 的回调顺序不保证。
 
 ## 配置来源与文件名检查
 

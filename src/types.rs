@@ -33,7 +33,7 @@ use std::{
 use bitflags::bitflags;
 use parking_lot::Mutex;
 
-pub use crate::db::{Db, DbAliases, DbDirectories, DbPaths};
+pub use crate::db::{Db, DbAliases, DbDirectories, DbPaths, EntryRef};
 
 /// Directory separator used in portable TeX path strings, not native `PathBuf`s.
 pub const DIR_SEP: char = '/';
